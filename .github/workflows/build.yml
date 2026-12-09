@@ -21,8 +21,8 @@ jobs:
       - name: APK 만들기
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk ClaudeGlasses.apk
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ClaudeGlasses.apk
       - uses: actions/upload-artifact@v4
         with:
           name: ClaudeGlasses-apk

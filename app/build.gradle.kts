@@ -13,7 +13,7 @@ android {
   defaultConfig {
     applicationId = "com.trustinhong.claudeglasses"
     minSdk = 31
-    targetSdk = 36
+    targetSdk = 35
     // GitHub Actions가 빌드 번호를 넣어 줍니다 (업데이트 설치가 되도록).
     versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
     versionName = "0.1." + (System.getenv("GITHUB_RUN_NUMBER") ?: "0")
@@ -33,11 +33,20 @@ android {
       storePassword = "android"
       keyAlias = "androiddebugkey"
       keyPassword = "android"
+      enableV1Signing = true
+      enableV2Signing = true
+      enableV3Signing = true
     }
   }
 
   buildTypes {
     debug { signingConfig = signingConfigs.getByName("debug") }
+    // 실제 설치용: 디버그 기능을 뺀 일반 앱 (코드 축소는 하지 않음)
+    release {
+      isMinifyEnabled = false
+      isDebuggable = false
+      signingConfig = signingConfigs.getByName("debug")
+    }
   }
 
   buildFeatures { compose = true }
