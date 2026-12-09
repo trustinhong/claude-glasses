@@ -39,7 +39,8 @@ class GlassesCamera {
     private const val MAX_SIDE = 1280
   }
 
-  private val selector = AutoDeviceSelector()
+  // Meta SDK가 초기화된 뒤에 만들어야 해서 처음 쓸 때 만듭니다.
+  private val selector by lazy { AutoDeviceSelector() }
   private var session: DeviceSession? = null
   private var camera: Camera? = null
   private var stream: Stream? = null

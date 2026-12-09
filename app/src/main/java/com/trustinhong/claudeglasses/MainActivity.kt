@@ -4,7 +4,14 @@ import android.Manifest.permission.BLUETOOTH
 import android.Manifest.permission.BLUETOOTH_CONNECT
 import android.Manifest.permission.INTERNET
 import android.Manifest.permission.RECORD_AUDIO
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Color
 import android.os.Bundle
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -55,8 +62,11 @@ class MainActivity : ComponentActivity() {
         }
       }
 
+  private var showingCrash = false
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    if (showCrashReportIfAny()) return
     enableEdgeToEdge()
     // 대화 중 화면이 꺼지면 연결이 끊길 수 있어서 앱을 켜 둔 동안은 화면을 유지합니다.
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -72,6 +82,50 @@ class MainActivity : ComponentActivity() {
 
   override fun onStart() {
     super.onStart()
+    if (showingCrash) return
     androidPermissionLauncher.launch(PERMISSIONS)
+  }
+
+  /** 지난번에 앱이 꺼졌다면 그 오류 내용을 보여 줍니다 (캡처해서 보내 주시면 고칠 수 있어요). */
+  private fun showCrashReportIfAny(): Boolean {
+    val file = App.crashFile(this)
+    if (!file.exists()) return false
+    val report = file.readText()
+    showingCrash = true
+    val pad = (16 * resources.displayMetrics.density).toInt()
+    val text =
+        TextView(this).apply {
+          setTextIsSelectable(true)
+          textSize = 12f
+          setTextColor(Color.BLACK)
+          this.text = "앱이 지난번에 오류로 꺼졌어요.\n이 화면을 캡처하거나 '복사'를 눌러 Claude에게 보내 주세요.\n\n$report"
+        }
+    val copy =
+        Button(this).apply {
+          this.text = "오류 내용 복사"
+          setOnClickListener {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("crash", report))
+          }
+        }
+    val restart =
+        Button(this).apply {
+          this.text = "지우고 다시 시작"
+          setOnClickListener {
+            file.delete()
+            recreate()
+          }
+        }
+    val column =
+        LinearLayout(this).apply {
+          orientation = LinearLayout.VERTICAL
+          setPadding(pad, pad * 3, pad, pad * 3)
+          setBackgroundColor(Color.WHITE)
+          addView(copy)
+          addView(restart)
+          addView(text)
+        }
+    setContentView(ScrollView(this).apply { addView(column) })
+    return true
   }
 }

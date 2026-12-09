@@ -97,7 +97,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
   /** 안드로이드 권한이 허용된 뒤 Meta SDK를 시작합니다. */
   fun onAndroidPermissionsGranted(context: Context) {
     if (_ui.value.sdkReady) return
-    Wearables.initialize(context)
+    val result =
+        try {
+          Wearables.initialize(context)
+        } catch (e: Exception) {
+          Log.e(TAG, "Wearables.initialize failed", e)
+          notice("Meta 안경 도구를 시작하지 못했어요: ${e.message}")
+          return
+        }
+    result
         .onSuccess {
           _ui.update { it.copy(sdkReady = true) }
           viewModelScope.launch {
