@@ -21,6 +21,9 @@ android {
     // Meta AI 앱의 개발자 모드에서는 비워 둬도 됩니다.
     manifestPlaceholders["mwdat_application_id"] = ""
     manifestPlaceholders["mwdat_client_token"] = ""
+
+    // 갤럭시 A25 등 요즘 폰은 모두 arm64 → 다른 CPU용 파일은 빼서 용량을 줄입니다.
+    ndk { abiFilters += "arm64-v8a" }
   }
 
   signingConfigs {
@@ -51,6 +54,7 @@ android {
           "META-INF/LICENSE*",
           "META-INF/NOTICE*",
           "META-INF/INDEX.LIST",
+          "META-INF/native-image/**",
       )
     }
   }
