@@ -192,11 +192,13 @@ class Assistant(private val app: Application) {
   }
 
   fun stopTalking() {
+    val wasActive = _ui.value.phase != Phase.IDLE
     talkJob?.cancel()
     talkJob = null
     voice.cancelListening()
     voice.stopSpeaking()
     _ui.update { it.copy(phase = Phase.IDLE, partial = "") }
+    if (wasActive) tone(ToneGenerator.TONE_PROP_NACK, 200) // "뚝" 멈췄다는 소리
   }
 
   private fun ensureChat(): ClaudeChat? {
@@ -231,7 +233,13 @@ class Assistant(private val app: Application) {
   }
 
   private suspend fun conversationLoop(currentChat: ClaudeChat) {
+    var firstRound = true
     while (true) {
+      // 처음 불렀을 때는 말로 대답해서, 안경 터치가 Claude에게 닿았다는 걸 확실히 알려 줍니다.
+      if (firstRound) {
+        _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
+        voice.speak("네, 말씀하세요.")
+      }
       _ui.update { it.copy(phase = Phase.LISTENING, partial = "") }
       val heard =
           voice.listen(
@@ -243,7 +251,12 @@ class Assistant(private val app: Application) {
       val question =
           when (heard) {
             is Heard.Text -> heard.text.trim()
-            Heard.Silence -> return
+            Heard.Silence -> {
+              _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
+              if (firstRound) voice.speak("잘 못 들었어요. 다시 톡 치고 말씀해 주세요.")
+              else tone(ToneGenerator.TONE_PROP_NACK, 200)
+              return
+            }
             is Heard.Error -> {
               notice(heard.message)
               return
@@ -256,8 +269,17 @@ class Assistant(private val app: Application) {
         return
       }
 
+      firstRound = false
       // 생각하는 동안: 카메라가 켜져 있으면 지금 장면을 찍어서 같이 보냅니다.
       _ui.update { it.copy(phase = Phase.THINKING, partial = "") }
+      tone(ToneGenerator.TONE_PROP_ACK, 150) // "알아들었어요" 소리
+      val ticking = scope.launch {
+        // 기다리는 동안 1.5초마다 작은 "똑" 소리로 생각 중임을 알려 줍니다.
+        while (true) {
+          kotlinx.coroutines.delay(1500)
+          tone(ToneGenerator.TONE_PROP_BEEP, 40, volume = 35)
+        }
+      }
       val photo = if (_ui.value.cameraOn) camera.captureJpeg() else null
       if (_ui.value.cameraOn && photo == null) {
         notice("안경 사진을 찍지 못해서 말로만 물어볼게요.")
@@ -268,8 +290,10 @@ class Assistant(private val app: Application) {
           try {
             withContext(Dispatchers.IO) { currentChat.ask(question, photo) }
           } catch (e: CancellationException) {
+            ticking.cancel()
             throw e
           } catch (e: Exception) {
+            ticking.cancel()
             Log.e(TAG, "Claude request failed", e)
             val msg = friendlyError(e)
             _ui.update { it.copy(messages = it.messages + ChatItem(false, "⚠️ $msg")) }
@@ -278,6 +302,7 @@ class Assistant(private val app: Application) {
             return
           }
 
+      ticking.cancel()
       _ui.update { it.copy(messages = it.messages + ChatItem(false, answer), phase = Phase.SPEAKING) }
       voice.speak(answer)
 
@@ -298,17 +323,26 @@ class Assistant(private val app: Application) {
         else -> "Claude에게 묻지 못했어요: ${e.message}"
       }
 
+  /** "이제 말하세요" 신호: 높은 소리 두 번. */
   private fun beep() {
+    tone(ToneGenerator.TONE_PROP_BEEP2, 250, volume = 100)
+  }
+
+  private fun tone(type: Int, durationMs: Int, volume: Int = 90) {
     try {
-      ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70).apply {
-        startTone(ToneGenerator.TONE_PROP_BEEP, 150)
+      // 듣는 중에는 안경 마이크(통화 경로)가 켜져 있어서 통화 소리 경로로 내야 안경에서 들립니다.
+      val stream =
+          if (_ui.value.phase == Phase.LISTENING) AudioManager.STREAM_VOICE_CALL
+          else AudioManager.STREAM_MUSIC
+      ToneGenerator(stream, volume).apply {
+        startTone(type, durationMs)
         scope.launch {
-          kotlinx.coroutines.delay(400)
+          kotlinx.coroutines.delay(durationMs + 300L)
           release()
         }
       }
     } catch (e: Exception) {
-      Log.w(TAG, "beep failed", e)
+      Log.w(TAG, "tone failed", e)
     }
   }
 
