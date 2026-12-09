@@ -1,6 +1,7 @@
 package com.trustinhong.claudeglasses.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.material3.LargeFloatingActionButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.meta.wearable.dat.core.types.RegistrationState
 import com.trustinhong.claudeglasses.ChatItem
+import com.trustinhong.claudeglasses.claude.ClaudeModel
 import com.trustinhong.claudeglasses.MainViewModel
 import com.trustinhong.claudeglasses.Phase
 import kotlinx.coroutines.delay
@@ -78,6 +81,8 @@ fun MainScreen(
       Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
           Text("Claude 안경", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ink)
+          Spacer(Modifier.width(8.dp))
+          Text(ui.model.label, fontSize = 13.sp, color = Color.Gray)
           Spacer(Modifier.weight(1f))
           TextButton(onClick = { showSettings = !showSettings }) {
             Text(if (showSettings) "닫기" else "설정")
@@ -92,6 +97,11 @@ fun MainScreen(
                 showSettings = false
               },
           )
+          Spacer(Modifier.height(8.dp))
+        }
+
+        if (showSettings) {
+          ModelCard(selected = ui.model, onSelect = viewModel::setModel)
           Spacer(Modifier.height(8.dp))
         }
 
@@ -174,6 +184,27 @@ private fun ApiKeyCard(hasKey: Boolean, onSave: (String) -> Unit) {
       )
       Spacer(Modifier.height(8.dp))
       Button(onClick = { onSave(key) }, enabled = key.isNotBlank()) { Text("저장") }
+    }
+  }
+}
+
+@Composable
+private fun ModelCard(selected: ClaudeModel, onSelect: (ClaudeModel) -> Unit) {
+  Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+    Column(Modifier.padding(16.dp)) {
+      Text("모델 선택", fontWeight = FontWeight.Bold)
+      ClaudeModel.entries.forEach { model ->
+        Row(
+            Modifier.fillMaxWidth().clickable { onSelect(model) }.padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+          RadioButton(selected = model == selected, onClick = { onSelect(model) })
+          Column {
+            Text(model.label)
+            Text(model.description, fontSize = 12.sp, color = Color.Gray)
+          }
+        }
+      }
     }
   }
 }

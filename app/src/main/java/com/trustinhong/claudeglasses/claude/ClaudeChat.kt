@@ -17,9 +17,20 @@ class ClaudeApiException(val status: Int, message: String) : Exception(message)
  * 대화 기록은 앞에서부터 그대로 쌓기만 합니다 (중간을 고치지 않아야 캐시와 사고 과정이 유지됨).
  * 네트워크를 쓰므로 반드시 백그라운드 스레드에서 호출하세요.
  */
-class ClaudeChat(private val apiKey: String) {
+/** 앱에서 고를 수 있는 Claude 모델 */
+enum class ClaudeModel(val id: String, val label: String, val description: String) {
+  OPUS("claude-opus-5-5", "Opus 5.5", "가장 정확해요. 조금 느리고 비싸요."),
+  SONNET("claude-sonnet-5-5", "Sonnet 5.5", "빠르고 똑똑해요. 가격은 Opus의 절반."),
+  HAIKU("claude-haiku-5-5", "Haiku 5.5", "가장 빠르고 아주 저렴해요. 간단한 질문용."),
+  ;
+
   companion object {
-    const val MODEL = "claude-opus-5-5"
+    fun fromId(id: String?): ClaudeModel = entries.firstOrNull { it.id == id } ?: OPUS
+  }
+}
+
+class ClaudeChat(private val apiKey: String, private val model: ClaudeModel = ClaudeModel.OPUS) {
+  companion object {
     private const val ENDPOINT = "https://api.anthropic.com/v1/messages"
     private const val API_VERSION = "2026-10-21"
     private const val BETA_FALLBACK = "server-side-fallback-2026-07-01"
@@ -72,7 +83,7 @@ class ClaudeChat(private val apiKey: String) {
 
     val body =
         JSONObject()
-            .put("model", MODEL)
+            .put("model", model.id)
             .put("max_tokens", 4096)
             .put("system", SYSTEM_PROMPT)
             .put("messages", messages)
@@ -80,10 +91,11 @@ class ClaudeChat(private val apiKey: String) {
             .put("output_config", JSONObject().put("effort", "low"))
             // 이전 대화(사진 포함)를 캐시해서 비용과 시간을 줄입니다.
             .put("cache_control", JSONObject().put("type", "ephemeral"))
-            // 안전 필터가 거절하면 서버가 자동으로 다른 모델로 다시 시도합니다.
-            .put("fallbacks", "default")
+    // 안전 필터가 거절하면 서버가 자동으로 다른 모델로 다시 시도합니다 (Opus, Sonnet만 지원).
+    val useFallback = model != ClaudeModel.HAIKU
+    if (useFallback) body.put("fallbacks", "default")
 
-    val response = postWithRetry(body.toString())
+    val response = postWithRetry(body.toString(), useFallback)
 
     if (response.optString("stop_reason") == "refusal") {
       return "죄송해요, 그 질문에는 답하기 어려워요."
@@ -106,11 +118,11 @@ class ClaudeChat(private val apiKey: String) {
     return text.trim().ifEmpty { "답을 만들지 못했어요. 다시 한 번 말씀해 주세요." }
   }
 
-  private fun postWithRetry(json: String): JSONObject {
+  private fun postWithRetry(json: String, useFallback: Boolean): JSONObject {
     var attempt = 0
     while (true) {
       try {
-        return post(json)
+        return post(json, useFallback)
       } catch (e: ClaudeApiException) {
         val retryable = e.status == 429 || e.status == 529 || e.status >= 500
         if (!retryable || attempt >= MAX_RETRIES) throw e
@@ -122,7 +134,7 @@ class ClaudeChat(private val apiKey: String) {
     }
   }
 
-  private fun post(json: String): JSONObject {
+  private fun post(json: String, useFallback: Boolean): JSONObject {
     val conn = URL(ENDPOINT).openConnection() as HttpURLConnection
     try {
       conn.requestMethod = "POST"
@@ -132,7 +144,7 @@ class ClaudeChat(private val apiKey: String) {
       conn.setRequestProperty("content-type", "application/json")
       conn.setRequestProperty("x-api-key", apiKey)
       conn.setRequestProperty("anthropic-version", API_VERSION)
-      conn.setRequestProperty("anthropic-beta", BETA_FALLBACK)
+      if (useFallback) conn.setRequestProperty("anthropic-beta", BETA_FALLBACK)
       conn.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
 
       val status = conn.responseCode

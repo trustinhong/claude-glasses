@@ -14,6 +14,7 @@ import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.core.types.RegistrationState
 import com.trustinhong.claudeglasses.claude.ClaudeApiException
 import com.trustinhong.claudeglasses.claude.ClaudeChat
+import com.trustinhong.claudeglasses.claude.ClaudeModel
 import com.trustinhong.claudeglasses.glasses.GlassesCamera
 import com.trustinhong.claudeglasses.voice.Heard
 import com.trustinhong.claudeglasses.voice.VoiceIO
@@ -43,6 +44,7 @@ data class UiState(
     val cameraOn: Boolean = false,
     val cameraBusy: Boolean = false,
     val continuous: Boolean = true,
+    val model: ClaudeModel = ClaudeModel.OPUS,
     val phase: Phase = Phase.IDLE,
     val partial: String = "",
     val messages: List<ChatItem> = emptyList(),
@@ -56,6 +58,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private const val PREFS = "settings"
     private const val KEY_API = "anthropic_api_key"
     private const val KEY_CONTINUOUS = "continuous"
+    private const val KEY_MODEL = "model"
     private val STOP_WORDS = setOf("그만", "끝", "종료", "그만해", "끝내", "대화 끝", "됐어")
   }
 
@@ -70,6 +73,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
           UiState(
               hasApiKey = !prefs.getString(KEY_API, null).isNullOrBlank(),
               continuous = prefs.getBoolean(KEY_CONTINUOUS, true),
+              model = ClaudeModel.fromId(prefs.getString(KEY_MODEL, null)),
           )
       )
   val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -81,6 +85,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     prefs.edit().putString(KEY_API, trimmed).apply()
     chat = null
     _ui.update { it.copy(hasApiKey = trimmed.isNotEmpty(), notice = if (trimmed.isNotEmpty()) "API 키를 저장했어요." else null) }
+  }
+
+  /** 모델을 바꾸면 새 대화로 시작합니다. */
+  fun setModel(model: ClaudeModel) {
+    if (model == _ui.value.model) return
+    prefs.edit().putString(KEY_MODEL, model.id).apply()
+    stopTalking()
+    chat = null
+    _ui.update { it.copy(model = model, messages = emptyList(), notice = "${model.label}(으)로 바꿨어요. 새 대화로 시작합니다.") }
   }
 
   fun setContinuous(on: Boolean) {
@@ -177,7 +190,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
       notice("먼저 Claude API 키를 입력해 주세요.")
       return null
     }
-    return ClaudeChat(key).also { chat = it }
+    return ClaudeChat(key, _ui.value.model).also { chat = it }
   }
 
   private fun startTalking() {
