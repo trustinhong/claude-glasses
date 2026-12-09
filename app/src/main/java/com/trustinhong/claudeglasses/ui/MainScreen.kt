@@ -63,6 +63,8 @@ import com.meta.wearable.dat.core.types.RegistrationState
 import com.trustinhong.claudeglasses.Assistant
 import com.trustinhong.claudeglasses.ChatItem
 import com.trustinhong.claudeglasses.voice.VoiceSettings
+import com.trustinhong.claudeglasses.update.UpdateState
+import com.trustinhong.claudeglasses.update.Updater
 import kotlin.math.roundToInt
 import com.trustinhong.claudeglasses.claude.ClaudeModel
 import com.trustinhong.claudeglasses.Phase
@@ -75,6 +77,7 @@ private val Paper = Color(0xFFFAF9F5)
 @Composable
 fun MainScreen(
     viewModel: Assistant,
+    updater: Updater,
     onConnectGlasses: () -> Unit,
     onDisconnectGlasses: () -> Unit,
     onCameraToggle: (Boolean) -> Unit,
@@ -82,6 +85,7 @@ fun MainScreen(
 ) {
   val ui by viewModel.ui.collectAsStateWithLifecycle()
   val voiceSettings by viewModel.voiceSettings.collectAsStateWithLifecycle()
+  val update by updater.state.collectAsStateWithLifecycle()
   var showSettings by rememberSaveable { mutableStateOf(false) }
 
   MaterialTheme(colorScheme = lightColorScheme(primary = Clay, background = Paper, surface = Color.White)) {
@@ -97,9 +101,16 @@ fun MainScreen(
           }
         }
 
+        if (update.available || update.downloading) {
+          UpdateBanner(update, onUpdate = updater::downloadAndInstall)
+          Spacer(Modifier.height(8.dp))
+        }
+
         if (showSettings) {
           // 설정 화면 (스크롤)
           Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            UpdateCard(update, onCheck = { updater.check(manual = true) }, onUpdate = updater::downloadAndInstall)
+            Spacer(Modifier.height(8.dp))
             ApiKeyCard(
                 hasKey = ui.hasApiKey,
                 onSave = {
@@ -239,6 +250,50 @@ private fun ModelCard(selected: ClaudeModel, onSelect: (ClaudeModel) -> Unit) {
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun UpdateBanner(update: UpdateState, onUpdate: () -> Unit) {
+  Card(colors = CardDefaults.cardColors(containerColor = Clay)) {
+    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(
+          if (update.downloading) "새 버전 내려받는 중… ${update.progress}%"
+          else "새 버전(빌드 ${update.latestBuild})이 있어요",
+          color = Color.White,
+          fontWeight = FontWeight.Bold,
+          modifier = Modifier.weight(1f),
+      )
+      if (!update.downloading) {
+        Button(
+            onClick = onUpdate,
+            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Clay),
+        ) {
+          Text("업데이트")
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun UpdateCard(update: UpdateState, onCheck: () -> Unit, onUpdate: () -> Unit) {
+  Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+    Column(Modifier.padding(16.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+          Text("앱 버전", fontWeight = FontWeight.Bold)
+          Text("지금: 빌드 ${update.currentBuild}", fontSize = 13.sp, color = Color.Gray)
+        }
+        when {
+          update.checking || update.downloading ->
+              CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+          update.available -> Button(onClick = onUpdate) { Text("업데이트") }
+          else -> OutlinedButton(onClick = onCheck) { Text("새 버전 확인") }
+        }
+      }
+      update.message?.let { Text(it, fontSize = 13.sp, color = Ink) }
     }
   }
 }

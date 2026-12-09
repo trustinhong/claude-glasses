@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
     setContent {
       MainScreen(
           viewModel = viewModel,
+          updater = (application as App).updater,
           onConnectGlasses = { viewModel.connectGlasses(this) },
           onDisconnectGlasses = { viewModel.disconnectGlasses(this) },
           onCameraToggle = { on -> viewModel.setCamera(on, ::requestWearablesPermission) },
@@ -109,6 +110,12 @@ class MainActivity : ComponentActivity() {
   }
 
   /** 지난번에 앱이 꺼졌다면 그 오류 내용을 보여 줍니다 (캡처해서 보내 주시면 고칠 수 있어요). */
+  override fun onResume() {
+    super.onResume()
+    // 앱을 열 때마다 새 버전이 있는지 조용히 확인합니다.
+    (application as App).updater.check()
+  }
+
   /** 화면이 꺼져도 삼성 절전 기능이 앱을 멈추지 않도록 "배터리 제한 없음"을 요청합니다. */
   @android.annotation.SuppressLint("BatteryLife")
   private fun askBatteryExemption() {

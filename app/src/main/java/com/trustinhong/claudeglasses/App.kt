@@ -11,6 +11,9 @@ import java.io.StringWriter
 class App : Application() {
   /** 화면과 상관없이 앱 전체에서 하나만 쓰는 대화 엔진 */
   val assistant: Assistant by lazy { Assistant(this) }
+  val updater: com.trustinhong.claudeglasses.update.Updater by lazy {
+    com.trustinhong.claudeglasses.update.Updater(this)
+  }
 
   companion object {
     private const val CRASH_FILE = "last_crash.txt"
