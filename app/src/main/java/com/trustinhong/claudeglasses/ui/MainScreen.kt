@@ -104,6 +104,7 @@ fun MainScreen(
 
         if ((update.available || update.downloading) && !update.installing) {
           UpdateBanner(update, onUpdate = updater::downloadAndInstall)
+          update.message?.let { Text(it, fontSize = 13.sp, color = Ink) }
           Spacer(Modifier.height(8.dp))
         }
 

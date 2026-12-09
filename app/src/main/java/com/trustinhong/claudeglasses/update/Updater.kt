@@ -1,9 +1,7 @@
 package com.trustinhong.claudeglasses.update
 
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageInstaller
 import android.util.Log
 import java.io.File
 import java.net.HttpURLConnection
@@ -102,8 +100,9 @@ class Updater(private val context: Context) {
         e is HttpError && (e.code == 404 || e.code == 401 || e.code == 403) ->
             if (_state.value.hasToken) "GitHub 토큰이 맞지 않아요. 다시 넣어 주세요."
             else "업데이트를 확인하려면 GitHub 토큰이 필요해요."
+        e is NeedsPermission -> "'이 출처 허용'을 켜고 돌아와서 업데이트를 다시 눌러 주세요."
         e is java.io.IOException -> "인터넷 연결을 확인해 주세요."
-        else -> "업데이트 확인 실패: ${e.message}"
+        else -> "업데이트 실패: ${e.message}"
       }
 
   private class HttpError(val code: Int) : Exception("HTTP $code")
@@ -149,13 +148,11 @@ class Updater(private val context: Context) {
     _state.update { it.copy(downloading = true, progress = 0, message = null) }
     scope.launch {
       val result =
-          withContext(Dispatchers.IO) {
-            runCatching {
-              val file = File(context.cacheDir, "update.apk")
-              download(url, file)
-              installStartedAt = System.currentTimeMillis()
-              install(file)
-            }
+          runCatching {
+            val file = File(context.cacheDir, "update.apk")
+            withContext(Dispatchers.IO) { download(url, file) }
+            installStartedAt = System.currentTimeMillis()
+            install(file)
           }
       _state.update {
         it.copy(
@@ -204,28 +201,27 @@ class Updater(private val context: Context) {
     }
   }
 
+  /** 안드로이드 기본 설치 화면으로 새 APK를 엽니다 (브라우저에서 받은 파일을 누르는 것과 같은 방식). */
   private fun install(file: File) {
-    val installer = context.packageManager.packageInstaller
-    val params =
-        PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-          setAppPackageName(context.packageName)
-          setSize(file.length())
-        }
-    val id = installer.createSession(params)
-    installer.openSession(id).use { session ->
-      file.inputStream().use { input ->
-        session.openWrite("ClaudeGlasses.apk", 0, file.length()).use { out ->
-          input.copyTo(out)
-          session.fsync(out)
-        }
-      }
-      val intent = Intent(context, InstallReceiver::class.java)
-      val pending =
-          PendingIntent.getBroadcast(
-              context, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
-      session.commit(pending.intentSender)
+    // 처음 한 번은 "이 앱에서 설치 허용"이 필요해요.
+    if (!context.packageManager.canRequestPackageInstalls()) {
+      context.startActivity(
+          Intent(
+                  android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                  android.net.Uri.parse("package:${context.packageName}"))
+              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      throw NeedsPermission()
     }
+    val uri =
+        androidx.core.content.FileProvider.getUriForFile(
+            context, "${context.packageName}.files", file)
+    context.startActivity(
+        Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
   }
+
+  private class NeedsPermission : Exception("설치 허용 필요")
 
   companion object {
     private const val TAG = "Updater"
