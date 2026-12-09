@@ -74,7 +74,7 @@ class Assistant(private val app: Application) {
     private const val KEY_MODEL = "model"
     private const val KEY_GLASSES_MODE = "glasses_mode"
     private val VISUAL_WORDS =
-        listOf("이거", "이게", "저거", "저게", "이건", "저건", "이것", "저것", "여기", "보여", "보이", "봐", "읽어", "사진", "화면", "문제 풀", "이 문제", "무슨 글")
+        listOf("이거", "이게", "저거", "저게", "이건", "저건", "이것", "저것", "여기", "보여", "보이는", "봐 봐", "봐봐", "좀 봐", "읽어", "사진", "화면", "문제 풀", "이 문제", "무슨 글", "뭐라고 써", "뭐라고 적")
     private val STOP_WORDS = setOf("그만", "끝", "종료", "그만해", "끝내", "대화 끝", "됐어")
   }
 

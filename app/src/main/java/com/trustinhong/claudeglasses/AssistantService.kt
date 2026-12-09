@@ -67,7 +67,13 @@ class AssistantService : Service() {
     scope.launch {
       assistant.ui.map { it.phase }.distinctUntilChanged().collect { phase ->
         updatePlaybackState(phase)
-        startInForeground(phase)
+        // 상태 문구만 바꿉니다. (백그라운드에서 startForeground를 다시 부르면 안드로이드가 막을 수 있어요.)
+        try {
+          getSystemService(NotificationManager::class.java)
+              .notify(NOTIFICATION_ID, buildNotification(phase))
+        } catch (e: Exception) {
+          Log.w(TAG, "notify failed", e)
+        }
         holdCpu(phase != Phase.IDLE)
         // 대화가 끝날 때마다 "마지막으로 소리를 낸 앱"이 되어 안경 터치를 받을 수 있게 합니다.
         if (phase == Phase.IDLE) claimMediaButtons()
@@ -180,7 +186,17 @@ class AssistantService : Service() {
               ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
       )
     } catch (e: Exception) {
-      Log.w(TAG, "startForeground failed", e)
+      Log.w(TAG, "startForeground(mic) failed, retrying without mic", e)
+      // 앱이 화면에 없을 때 시스템이 서비스를 되살리면 마이크 유형이 거부됩니다. 연결 유형만으로 다시 시도.
+      try {
+        startForeground(
+            NOTIFICATION_ID,
+            buildNotification(phase),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
+        )
+      } catch (e2: Exception) {
+        Log.w(TAG, "startForeground failed", e2)
+      }
     }
   }
 

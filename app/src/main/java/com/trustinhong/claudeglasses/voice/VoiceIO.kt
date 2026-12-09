@@ -73,6 +73,8 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
   private var recognizer: SpeechRecognizer? = null
   private var tts: TextToSpeech? = null
   @Volatile private var ttsReady = false
+  /** 마지막으로 스피커에서 소리가 끝난 시각 */
+  @Volatile private var lastOutputAt = 0L
 
   /** 마지막 듣기에서 안경 마이크를 썼는지 */
   @Volatile
@@ -204,7 +206,8 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
     try {
       return withContext(Dispatchers.Main) { listenOnce(onPartial, onReady) }
     } finally {
-      withContext(Dispatchers.Main) { releaseGlassesMic() }
+      lastOutputAt = 0L // 통화 연결을 풀면 스피커가 다시 잠들어서, 다음에 말할 때 깨워야 합니다.
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) { releaseGlassesMic() }
     }
   }
 
@@ -324,6 +327,7 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
       // TTS 초기화가 아직이면 잠깐 기다림
       withTimeoutOrNull(3_000) { while (!ttsReady) delay(100) } ?: return
     }
+    wakeSpeaker()
     suspendCancellableCoroutine { cont ->
       val id = "u" + System.nanoTime()
       engine.setOnUtteranceProgressListener(
@@ -331,6 +335,7 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
             override fun onStart(utteranceId: String?) {}
 
             override fun onDone(utteranceId: String?) {
+              lastOutputAt = android.os.SystemClock.elapsedRealtime()
               if (utteranceId == id && cont.isActive) cont.resume(Unit)
             }
 
@@ -344,11 +349,51 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
             }
           }
       )
-      // 블루투스 스피커는 소리가 처음 나올 때 앞부분 0.5초쯤을 잘라 먹어서,
-      // 짧은 무음을 먼저 흘려 연결을 깨운 뒤에 말합니다.
-      engine.playSilentUtterance(700, TextToSpeech.QUEUE_FLUSH, "warmup$id")
-      engine.speak(text, TextToSpeech.QUEUE_ADD, null, id)
+      engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
       cont.invokeOnCancellation { engine.stop() }
+    }
+  }
+
+  /**
+   * 블루투스 안경 스피커는 쉬고 있다가 소리가 나오면 앞부분 1초쯤을 잘라 먹습니다.
+   * 그래서 말하기 전에 귀에 안 들리는 아주 작은 소리를 실제로 흘려서 스피커를 먼저 깨웁니다.
+   * (TTS의 "무음"은 실제 소리를 내보내지 않아서 스피커를 깨우지 못합니다.)
+   */
+  private suspend fun wakeSpeaker() {
+    if (android.os.SystemClock.elapsedRealtime() - lastOutputAt < 2_000) return
+    try {
+      val sampleRate = 16_000
+      val samples = ShortArray(sampleRate * 3 / 2) { if (it % 2 == 0) 6 else -6 } // 1.5초
+      val track =
+          android.media.AudioTrack.Builder()
+              .setAudioAttributes(
+                  AudioAttributes.Builder()
+                      .setUsage(AudioAttributes.USAGE_MEDIA)
+                      .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                      .build())
+              .setAudioFormat(
+                  android.media.AudioFormat.Builder()
+                      .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                      .setSampleRate(sampleRate)
+                      .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                      .build())
+              .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+              .setBufferSizeInBytes(samples.size * 2)
+              .build()
+      track.write(samples, 0, samples.size)
+      track.play()
+      try {
+        delay(1_000) // 스피커가 깨어날 시간. 남은 0.5초는 말소리가 시작될 때까지 이어 줍니다.
+      } finally {
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+          try { track.stop() } catch (e: Exception) {}
+          track.release()
+        }, 700)
+      }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(TAG, "wakeSpeaker failed", e)
     }
   }
 

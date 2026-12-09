@@ -62,8 +62,9 @@ object RecentPhoto {
           .query(
               MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
               arrayOf(MediaStore.Images.Media._ID),
-              "${MediaStore.Images.Media.DATE_ADDED} >= ?",
-              arrayOf(since.toString()),
+              // 화면 캡처나 다른 사진이 아니라, Meta AI 앱이 가져온 안경 사진만 씁니다.
+              "${MediaStore.Images.Media.DATE_ADDED} >= ? AND ${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?",
+              arrayOf(since.toString(), "%Meta%"),
               "${MediaStore.Images.Media.DATE_ADDED} DESC",
           )
           ?.use { c ->
