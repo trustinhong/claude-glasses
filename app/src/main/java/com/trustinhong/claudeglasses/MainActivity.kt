@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
           onConnectGlasses = { viewModel.connectGlasses(this) },
           onDisconnectGlasses = { viewModel.disconnectGlasses(this) },
           onCameraToggle = { on -> viewModel.setCamera(on, ::requestWearablesPermission) },
+          onCameraTest = { viewModel.runCameraTest(::requestWearablesPermission) },
           onGlassesModeToggle = { on ->
             viewModel.setGlassesMode(on)
             if (on) {

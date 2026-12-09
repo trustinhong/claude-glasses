@@ -81,6 +81,7 @@ fun MainScreen(
     onConnectGlasses: () -> Unit,
     onDisconnectGlasses: () -> Unit,
     onCameraToggle: (Boolean) -> Unit,
+    onCameraTest: () -> Unit,
     onGlassesModeToggle: (Boolean) -> Unit,
 ) {
   val ui by viewModel.ui.collectAsStateWithLifecycle()
@@ -109,6 +110,8 @@ fun MainScreen(
         if (showSettings) {
           // 설정 화면 (스크롤)
           Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            CameraTestCard(ui.cameraTest, ui.cameraTesting, onCameraTest)
+            Spacer(Modifier.height(8.dp))
             UpdateCard(update, onCheck = { updater.check(manual = true) }, onUpdate = updater::downloadAndInstall)
             Spacer(Modifier.height(8.dp))
             ApiKeyCard(
@@ -249,6 +252,26 @@ private fun ModelCard(selected: ClaudeModel, onSelect: (ClaudeModel) -> Unit) {
             Text(model.description, fontSize = 12.sp, color = Color.Gray)
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun CameraTestCard(result: String?, testing: Boolean, onTest: () -> Unit) {
+  Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+    Column(Modifier.padding(16.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+          Text("카메라 점검", fontWeight = FontWeight.Bold)
+          Text("안경을 쓰고 누르세요. 결과 화면을 찍어 보내 주세요", fontSize = 12.sp, color = Color.Gray)
+        }
+        if (testing) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        else OutlinedButton(onClick = onTest) { Text("점검") }
+      }
+      result?.let {
+        Spacer(Modifier.height(8.dp))
+        Text(it, fontSize = 13.sp, color = Ink)
       }
     }
   }

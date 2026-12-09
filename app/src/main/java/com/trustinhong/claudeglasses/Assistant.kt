@@ -54,6 +54,9 @@ data class UiState(
     val usingGlassesMic: Boolean = false,
     /** 안경 모드: 화면이 꺼져도 동작 + 안경 터치로 시작 */
     val glassesMode: Boolean = true,
+    /** 카메라 점검 결과 (설정 화면에 표시) */
+    val cameraTest: String? = null,
+    val cameraTesting: Boolean = false,
 )
 
 /**
@@ -186,6 +189,46 @@ class Assistant(private val app: Application) {
       camera.stop()
       _ui.update { it.copy(cameraBusy = false, cameraOn = error == null) }
       notice(error ?: "준비됐어요. 이제 질문할 때만 안경 카메라가 잠깐 켜져요.")
+    }
+  }
+
+  /** 카메라 점검: 단계마다 무엇이 되고 안 되는지 화면에 적어 줍니다. */
+  fun runCameraTest(requestPermission: suspend (Permission) -> PermissionStatus) {
+    if (_ui.value.cameraTesting || _ui.value.phase != Phase.IDLE) return
+    scope.launch {
+      val lines = mutableListOf<String>()
+      fun show(done: Boolean = false) =
+          _ui.update { it.copy(cameraTest = lines.joinToString("\n"), cameraTesting = !done) }
+      lines += "앱 빌드: ${try { app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode } catch (e: Exception) { 0 }}"
+      lines += "SDK 준비: ${if (_ui.value.sdkReady) "예" else "아니오"} / 등록 상태: ${_ui.value.registration}"
+      show()
+      val t0 = System.currentTimeMillis()
+      val error =
+          try {
+            camera.start(requestPermission)
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            "예외 ${e.javaClass.simpleName}: ${e.message}"
+          }
+      val sec = (System.currentTimeMillis() - t0) / 1000.0
+      if (error != null) {
+        lines += "안경 카메라 켜기: 실패 (${sec}초) → $error"
+      } else {
+        lines += "안경 카메라 켜기: 성공 (${sec}초)"
+        show()
+        val shot =
+            try {
+              camera.captureJpeg()
+            } catch (e: Exception) {
+              lines += "사진 찍기 예외: ${e.message}"
+              null
+            }
+        lines += if (shot != null) "사진 찍기: 성공 (${shot.size / 1024}KB)" else "사진 찍기: 실패"
+      }
+      camera.stop()
+      lines += withContext(Dispatchers.IO) { RecentPhoto.describe(app) }
+      show(done = true)
     }
   }
 

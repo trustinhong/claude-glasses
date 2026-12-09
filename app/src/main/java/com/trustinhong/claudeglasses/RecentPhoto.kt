@@ -21,6 +21,34 @@ object RecentPhoto {
   private const val MAX_SIDE = 1280
   private var lastUsedId = -1L
 
+  /** 점검 화면용: 갤러리 권한과 가장 최근 사진 정보를 한 줄로 알려 줍니다. */
+  fun describe(context: Context): String {
+    val full = context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) ==
+        PackageManager.PERMISSION_GRANTED
+    val partial = context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+        PackageManager.PERMISSION_GRANTED
+    if (!full && !partial) return "갤러리 권한: 없음 (설정 → 애플리케이션 → Claude 안경 → 권한 → 사진 및 동영상 → 모두 허용)"
+    val perm = if (full) "모두 허용" else "일부만 허용 (모두 허용으로 바꿔 주세요)"
+    return try {
+      context.contentResolver
+          .query(
+              MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+              arrayOf(MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.RELATIVE_PATH),
+              null,
+              null,
+              "${MediaStore.Images.Media.DATE_ADDED} DESC",
+          )
+          ?.use { c ->
+            if (!c.moveToFirst()) return "갤러리 권한: $perm / 사진 없음"
+            val ago = System.currentTimeMillis() / 1000 - c.getLong(0)
+            val agoText = if (ago < 120) "${ago}초 전" else if (ago < 7200) "${ago / 60}분 전" else "${ago / 3600}시간 전"
+            "갤러리 권한: $perm / 가장 최근 사진: $agoText, ${c.getString(1)}"
+          } ?: "갤러리 권한: $perm / 조회 실패"
+    } catch (e: Exception) {
+      "갤러리 확인 실패: ${e.message}"
+    }
+  }
+
   fun take(context: Context): ByteArray? {
     if (context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) !=
         PackageManager.PERMISSION_GRANTED &&
