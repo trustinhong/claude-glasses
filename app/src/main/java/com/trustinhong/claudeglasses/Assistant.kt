@@ -80,6 +80,7 @@ class Assistant(private val app: Application) {
   private var chat: ClaudeChat? = null
   private var talkJob: Job? = null
   private var cameraJob: Job? = null
+  private var tickJob: Job? = null
 
   private val _ui =
       MutableStateFlow(
@@ -199,6 +200,7 @@ class Assistant(private val app: Application) {
   fun stopTalking() {
     val wasActive = _ui.value.phase != Phase.IDLE
     talkJob?.cancel()
+    stopTicking()
     cameraJob?.let {
       it.cancel()
       camera.stop()
@@ -237,6 +239,7 @@ class Assistant(private val app: Application) {
             Log.e(TAG, "conversation failed", e)
             notice("오류: ${e.message}")
           } finally {
+            stopTicking()
             _ui.update { it.copy(phase = Phase.IDLE, partial = "") }
           }
         }
@@ -293,26 +296,35 @@ class Assistant(private val app: Application) {
       // 생각하는 동안: 카메라가 켜져 있으면 지금 장면을 찍어서 같이 보냅니다.
       _ui.update { it.copy(phase = Phase.THINKING, partial = "") }
       tone(ToneGenerator.TONE_PROP_ACK, 150) // "알아들었어요" 소리
-      val ticking = scope.launch {
-        // 기다리는 동안 1.5초마다 작은 "똑" 소리로 생각 중임을 알려 줍니다.
-        while (true) {
-          kotlinx.coroutines.delay(1500)
-          tone(ToneGenerator.TONE_PROP_BEEP, 40, volume = 35)
-        }
-      }
+      startTicking()
+      var camError: String? = null
       val photo =
           if (cameraWarmup != null) {
             // 사진 한 장만 찍고 카메라는 바로 끕니다.
-            val camError =
-                withTimeoutOrNull(15_000) { cameraWarmup.await() ?: "" }
-                    .let { if (it == null) "timeout" else it.ifEmpty { null } }
-            val shot = if (camError == null) camera.captureJpeg() else null
-            if (camError != null) Log.w(TAG, "camera warmup: $camError")
-            camera.stop()
-            shot
+            try {
+              camError =
+                  withTimeoutOrNull(12_000) { cameraWarmup.await() ?: "" }
+                      .let { if (it == null) "안경 카메라가 늦게 켜져요" else it.ifEmpty { null } }
+              if (camError == null) camera.captureJpeg() else null
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              Log.e(TAG, "camera failed", e)
+              camError = e.message ?: "카메라 오류"
+              null
+            } finally {
+              cameraWarmup.cancel()
+              camera.stop()
+            }
           } else null
       if (cameraWarmup != null && photo == null) {
-        notice("안경 사진을 찍지 못해서 말로만 물어볼게요.")
+        Log.w(TAG, "camera: $camError")
+        notice("안경 사진 실패: ${camError ?: "사진을 받지 못했어요"}")
+        stopTicking()
+        _ui.update { it.copy(phase = Phase.SPEAKING) }
+        voice.speak("카메라를 켜지 못해서 말로만 물어볼게요.")
+        _ui.update { it.copy(phase = Phase.THINKING) }
+        startTicking()
       }
       _ui.update { it.copy(messages = it.messages + ChatItem(true, question, photo != null)) }
 
@@ -320,10 +332,9 @@ class Assistant(private val app: Application) {
           try {
             withContext(Dispatchers.IO) { currentChat.ask(question, photo) }
           } catch (e: CancellationException) {
-            ticking.cancel()
             throw e
           } catch (e: Exception) {
-            ticking.cancel()
+            stopTicking()
             Log.e(TAG, "Claude request failed", e)
             val msg = friendlyError(e)
             _ui.update { it.copy(messages = it.messages + ChatItem(false, "⚠️ $msg")) }
@@ -332,7 +343,7 @@ class Assistant(private val app: Application) {
             return
           }
 
-      ticking.cancel()
+      stopTicking()
       _ui.update { it.copy(messages = it.messages + ChatItem(false, answer), phase = Phase.SPEAKING) }
       voice.speak(answer)
 
@@ -352,6 +363,24 @@ class Assistant(private val app: Application) {
         e is java.io.IOException -> "인터넷 연결을 확인해 주세요."
         else -> "Claude에게 묻지 못했어요: ${e.message}"
       }
+
+  /** 답을 기다리는 동안 3초마다 작은 "똑" 소리로 생각 중임을 알려 줍니다. */
+  private fun startTicking() {
+    tickJob?.cancel()
+    tickJob =
+        scope.launch {
+          while (true) {
+            kotlinx.coroutines.delay(3000)
+            if (_ui.value.phase != Phase.THINKING) break
+            tone(ToneGenerator.TONE_PROP_BEEP, 40, volume = 30)
+          }
+        }
+  }
+
+  private fun stopTicking() {
+    tickJob?.cancel()
+    tickJob = null
+  }
 
   /** "이제 말하세요" 신호: 높은 소리 두 번. */
   private fun beep() {
