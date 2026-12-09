@@ -25,7 +25,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
 enum class Phase {
@@ -77,6 +79,7 @@ class Assistant(private val app: Application) {
   private val camera = GlassesCamera()
   private var chat: ClaudeChat? = null
   private var talkJob: Job? = null
+  private var cameraJob: Job? = null
 
   private val _ui =
       MutableStateFlow(
@@ -172,9 +175,11 @@ class Assistant(private val app: Application) {
     }
     _ui.update { it.copy(cameraBusy = true) }
     scope.launch {
+      // 한 번 켜 보면서 권한과 연결을 확인한 뒤 바로 끕니다. 실제로는 질문할 때만 잠깐 켜집니다.
       val error = camera.start(requestPermission)
+      camera.stop()
       _ui.update { it.copy(cameraBusy = false, cameraOn = error == null) }
-      notice(error ?: "안경 카메라가 켜졌어요. 이제 \"이거 뭐야?\"처럼 물어보세요.")
+      notice(error ?: "준비됐어요. 이제 질문할 때만 안경 카메라가 잠깐 켜져요.")
     }
   }
 
@@ -194,6 +199,11 @@ class Assistant(private val app: Application) {
   fun stopTalking() {
     val wasActive = _ui.value.phase != Phase.IDLE
     talkJob?.cancel()
+    cameraJob?.let {
+      it.cancel()
+      camera.stop()
+    }
+    cameraJob = null
     talkJob = null
     voice.cancelListening()
     voice.stopSpeaking()
@@ -240,6 +250,10 @@ class Assistant(private val app: Application) {
         _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
         voice.speak("네, 말씀하세요.")
       }
+      // 카메라를 쓰는 중이면 듣기 시작과 동시에 안경 카메라를 켜 둡니다 (켜지는 데 몇 초 걸려서).
+      val cameraWarmup =
+          if (_ui.value.cameraOn) scope.async { camera.start { PermissionStatus.Denied } } else null
+      cameraJob = cameraWarmup
       _ui.update { it.copy(phase = Phase.LISTENING, partial = "") }
       val heard =
           voice.listen(
@@ -252,18 +266,24 @@ class Assistant(private val app: Application) {
           when (heard) {
             is Heard.Text -> heard.text.trim()
             Heard.Silence -> {
+              cameraWarmup?.cancel()
+              camera.stop()
               _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
               if (firstRound) voice.speak("잘 못 들었어요. 다시 톡 치고 말씀해 주세요.")
               else tone(ToneGenerator.TONE_PROP_NACK, 200)
               return
             }
             is Heard.Error -> {
+              cameraWarmup?.cancel()
+              camera.stop()
               notice(heard.message)
               return
             }
           }
 
       if (question.replace(".", "").trim() in STOP_WORDS) {
+        cameraWarmup?.cancel()
+        camera.stop()
         _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
         voice.speak("네, 필요하면 또 불러 주세요.")
         return
@@ -280,8 +300,18 @@ class Assistant(private val app: Application) {
           tone(ToneGenerator.TONE_PROP_BEEP, 40, volume = 35)
         }
       }
-      val photo = if (_ui.value.cameraOn) camera.captureJpeg() else null
-      if (_ui.value.cameraOn && photo == null) {
+      val photo =
+          if (cameraWarmup != null) {
+            // 사진 한 장만 찍고 카메라는 바로 끕니다.
+            val camError =
+                withTimeoutOrNull(15_000) { cameraWarmup.await() ?: "" }
+                    .let { if (it == null) "timeout" else it.ifEmpty { null } }
+            val shot = if (camError == null) camera.captureJpeg() else null
+            if (camError != null) Log.w(TAG, "camera warmup: $camError")
+            camera.stop()
+            shot
+          } else null
+      if (cameraWarmup != null && photo == null) {
         notice("안경 사진을 찍지 못해서 말로만 물어볼게요.")
       }
       _ui.update { it.copy(messages = it.messages + ChatItem(true, question, photo != null)) }
