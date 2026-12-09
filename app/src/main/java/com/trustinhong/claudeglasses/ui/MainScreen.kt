@@ -423,7 +423,7 @@ private fun GlassesCard(
           Spacer(Modifier.width(8.dp))
           Column(Modifier.weight(1f)) {
             Text("보이는 장면 같이 보내기")
-            Text("질문하는 동안만 안경 카메라가 잠깐 켜져요", fontSize = 12.sp, color = Color.Gray)
+            Text("켜면 모든 질문에 사진을 보내요. 꺼도 \"이거 뭐야?\"처럼 물으면 사진을 찍어요", fontSize = 12.sp, color = Color.Gray)
           }
           if (cameraBusy) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
           else Switch(checked = cameraOn, onCheckedChange = onCameraToggle)

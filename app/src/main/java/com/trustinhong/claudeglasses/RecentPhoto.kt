@@ -12,12 +12,12 @@ import java.io.ByteArrayOutputStream
 
 /**
  * 안경의 사진 버튼으로 방금 찍은 사진을 찾아 줍니다.
- * Meta AI 앱이 안경 사진을 휴대폰 갤러리로 가져오면, 2분 안에 새로 들어온 사진 한 장을 질문에 같이 보냅니다.
+ * Meta AI 앱이 안경 사진을 휴대폰 갤러리로 가져오면, 5분 안에 새로 들어온 사진 한 장을 질문에 같이 보냅니다.
  * 같은 사진은 한 번만 씁니다.
  */
 object RecentPhoto {
   private const val TAG = "RecentPhoto"
-  private const val MAX_AGE_SEC = 120L
+  private const val MAX_AGE_SEC = 300L
   private const val MAX_SIDE = 1280
   private var lastUsedId = -1L
 

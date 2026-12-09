@@ -71,6 +71,8 @@ class Assistant(private val app: Application) {
     private const val KEY_CONTINUOUS = "continuous"
     private const val KEY_MODEL = "model"
     private const val KEY_GLASSES_MODE = "glasses_mode"
+    private val VISUAL_WORDS =
+        listOf("이거", "이게", "저거", "저게", "이건", "저건", "이것", "저것", "여기", "보여", "보이", "봐", "읽어", "사진", "화면", "문제 풀", "이 문제", "무슨 글")
     private val STOP_WORDS = setOf("그만", "끝", "종료", "그만해", "끝내", "대화 끝", "됐어")
   }
 
@@ -338,9 +340,22 @@ class Assistant(private val app: Application) {
       // 안경 마이크(블루투스 통화 연결)를 쓰는 동안 카메라를 켜면 안경이 카메라를 끊어 버려서,
       // 다 들은 다음에 카메라를 켭니다. 먼저 방금 안경으로 직접 찍은 사진이 있으면 그걸 씁니다.
       val recent = withContext(Dispatchers.IO) { RecentPhoto.take(app) }
+      // 스위치가 켜져 있거나, "이거 뭐야"처럼 눈앞의 것을 묻는 말이면 카메라를 씁니다.
+      val wantsCamera =
+          _ui.value.cameraOn ||
+              (_ui.value.registration == RegistrationState.REGISTERED &&
+                  VISUAL_WORDS.any { question.contains(it) })
       val cameraWarmup =
-          if (recent == null && _ui.value.cameraOn) {
-            scope.async { camera.start { PermissionStatus.Denied } }.also { cameraJob = it }
+          if (recent == null && wantsCamera) {
+            scope
+                .async {
+                  // 안경 마이크 연결이 완전히 끊긴 뒤에 켜야 안경이 카메라를 받아 줍니다.
+                  kotlinx.coroutines.delay(800)
+                  camera.start { PermissionStatus.Denied }
+                      ?.also { kotlinx.coroutines.delay(1500) }
+                      ?.let { camera.start { PermissionStatus.Denied } } // 한 번 더 시도
+                }
+                .also { cameraJob = it }
           } else null
       var camError: String? = null
       val photo =
@@ -349,7 +364,7 @@ class Assistant(private val app: Application) {
             // 사진 한 장만 찍고 카메라는 바로 끕니다.
             try {
               camError =
-                  withTimeoutOrNull(12_000) { cameraWarmup.await() ?: "" }
+                  withTimeoutOrNull(25_000) { cameraWarmup.await() ?: "" }
                       .let { if (it == null) "안경 카메라가 늦게 켜져요" else it.ifEmpty { null } }
               if (camError == null) camera.captureJpeg() else null
             } catch (e: CancellationException) {
