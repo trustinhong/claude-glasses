@@ -43,7 +43,10 @@ class MainActivity : ComponentActivity() {
         val granted = REQUIRED.all { p -> result[p] ?: (checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED) }
         if (granted) {
           viewModel.onAndroidPermissionsGranted(this)
-          if (viewModel.ui.value.glassesMode) AssistantService.start(this)
+          if (viewModel.ui.value.glassesMode) {
+            AssistantService.start(this)
+            askBatteryExemption()
+          }
         } else {
           viewModel.onAndroidPermissionsDenied()
         }
@@ -81,7 +84,12 @@ class MainActivity : ComponentActivity() {
           onCameraToggle = { on -> viewModel.setCamera(on, ::requestWearablesPermission) },
           onGlassesModeToggle = { on ->
             viewModel.setGlassesMode(on)
-            if (on) AssistantService.start(this) else AssistantService.stop(this)
+            if (on) {
+              AssistantService.start(this)
+              askBatteryExemption()
+            } else {
+              AssistantService.stop(this)
+            }
           },
       )
     }
@@ -94,6 +102,20 @@ class MainActivity : ComponentActivity() {
   }
 
   /** 지난번에 앱이 꺼졌다면 그 오류 내용을 보여 줍니다 (캡처해서 보내 주시면 고칠 수 있어요). */
+  /** 화면이 꺼져도 삼성 절전 기능이 앱을 멈추지 않도록 "배터리 제한 없음"을 요청합니다. */
+  @android.annotation.SuppressLint("BatteryLife")
+  private fun askBatteryExemption() {
+    val pm = getSystemService(android.os.PowerManager::class.java)
+    if (pm.isIgnoringBatteryOptimizations(packageName)) return
+    try {
+      startActivity(
+          android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+              .setData(android.net.Uri.parse("package:$packageName")))
+    } catch (e: Exception) {
+      android.util.Log.w("MainActivity", "battery exemption request failed", e)
+    }
+  }
+
   private fun showCrashReportIfAny(): Boolean {
     val file = App.crashFile(this)
     if (!file.exists()) return false

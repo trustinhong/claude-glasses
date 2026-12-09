@@ -53,6 +53,7 @@ class AssistantService : Service() {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var mediaSession: MediaSession? = null
+  private var wakeLock: android.os.PowerManager.WakeLock? = null
   private val assistant
     get() = (application as App).assistant
 
@@ -67,6 +68,7 @@ class AssistantService : Service() {
       assistant.ui.map { it.phase }.distinctUntilChanged().collect { phase ->
         updatePlaybackState(phase)
         startInForeground(phase)
+        holdCpu(phase != Phase.IDLE)
         // 대화가 끝날 때마다 "마지막으로 소리를 낸 앱"이 되어 안경 터치를 받을 수 있게 합니다.
         if (phase == Phase.IDLE) claimMediaButtons()
       }
@@ -87,10 +89,27 @@ class AssistantService : Service() {
   }
 
   override fun onDestroy() {
+    holdCpu(false)
     mediaSession?.release()
     mediaSession = null
     scope.cancel()
     super.onDestroy()
+  }
+
+  /** 대화하는 동안에는 화면이 꺼져 있어도 휴대폰이 잠들지 않게 붙잡아 둡니다. */
+  private fun holdCpu(on: Boolean) {
+    if (on) {
+      if (wakeLock?.isHeld == true) return
+      val pm = getSystemService(android.os.PowerManager::class.java)
+      wakeLock =
+          pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "ClaudeGlasses:talk").apply {
+            setReferenceCounted(false)
+            acquire(5 * 60 * 1000L)
+          }
+    } else {
+      wakeLock?.let { if (it.isHeld) it.release() }
+      wakeLock = null
+    }
   }
 
   // ---------- 알림 ----------
