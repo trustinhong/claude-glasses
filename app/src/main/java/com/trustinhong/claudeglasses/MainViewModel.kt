@@ -1,0 +1,289 @@
+package com.trustinhong.claudeglasses
+
+import android.app.Activity
+import android.app.Application
+import android.content.Context
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.anthropic.errors.AnthropicIoException
+import com.anthropic.errors.BadRequestException
+import com.anthropic.errors.OverloadedException
+import com.anthropic.errors.PermissionDeniedException
+import com.anthropic.errors.RateLimitException
+import com.anthropic.errors.UnauthorizedException
+import com.meta.wearable.dat.core.Wearables
+import com.meta.wearable.dat.core.types.Permission
+import com.meta.wearable.dat.core.types.PermissionStatus
+import com.meta.wearable.dat.core.types.RegistrationState
+import com.trustinhong.claudeglasses.claude.ClaudeChat
+import com.trustinhong.claudeglasses.glasses.GlassesCamera
+import com.trustinhong.claudeglasses.voice.Heard
+import com.trustinhong.claudeglasses.voice.VoiceIO
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class Phase {
+  IDLE,
+  LISTENING,
+  THINKING,
+  SPEAKING,
+}
+
+data class ChatItem(val fromUser: Boolean, val text: String, val withPhoto: Boolean = false)
+
+data class UiState(
+    val hasApiKey: Boolean = false,
+    val sdkReady: Boolean = false,
+    val registration: RegistrationState = RegistrationState.UNAVAILABLE,
+    val cameraOn: Boolean = false,
+    val cameraBusy: Boolean = false,
+    val continuous: Boolean = true,
+    val phase: Phase = Phase.IDLE,
+    val partial: String = "",
+    val messages: List<ChatItem> = emptyList(),
+    val notice: String? = null,
+    val usingGlassesMic: Boolean = false,
+)
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+  companion object {
+    private const val TAG = "MainViewModel"
+    private const val PREFS = "settings"
+    private const val KEY_API = "anthropic_api_key"
+    private const val KEY_CONTINUOUS = "continuous"
+    private val STOP_WORDS = setOf("그만", "끝", "종료", "그만해", "끝내", "대화 끝", "됐어")
+  }
+
+  private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+  private val voice = VoiceIO(app)
+  private val camera = GlassesCamera()
+  private var chat: ClaudeChat? = null
+  private var talkJob: Job? = null
+
+  private val _ui =
+      MutableStateFlow(
+          UiState(
+              hasApiKey = !prefs.getString(KEY_API, null).isNullOrBlank(),
+              continuous = prefs.getBoolean(KEY_CONTINUOUS, true),
+          )
+      )
+  val ui: StateFlow<UiState> = _ui.asStateFlow()
+
+  // ---------- 설정 ----------
+
+  fun saveApiKey(key: String) {
+    val trimmed = key.trim()
+    prefs.edit().putString(KEY_API, trimmed).apply()
+    chat = null
+    _ui.update { it.copy(hasApiKey = trimmed.isNotEmpty(), notice = if (trimmed.isNotEmpty()) "API 키를 저장했어요." else null) }
+  }
+
+  fun setContinuous(on: Boolean) {
+    prefs.edit().putBoolean(KEY_CONTINUOUS, on).apply()
+    _ui.update { it.copy(continuous = on) }
+  }
+
+  fun clearNotice() = _ui.update { it.copy(notice = null) }
+
+  private fun notice(msg: String) = _ui.update { it.copy(notice = msg) }
+
+  // ---------- Meta 안경 연결 ----------
+
+  /** 안드로이드 권한이 허용된 뒤 Meta SDK를 시작합니다. */
+  fun onAndroidPermissionsGranted(context: Context) {
+    if (_ui.value.sdkReady) return
+    Wearables.initialize(context)
+        .onSuccess {
+          _ui.update { it.copy(sdkReady = true) }
+          viewModelScope.launch {
+            Wearables.registrationState.collect { state -> _ui.update { it.copy(registration = state) } }
+          }
+        }
+        .onFailure { e, _ -> notice("Meta 안경 도구를 시작하지 못했어요: ${e.description}") }
+  }
+
+  fun onAndroidPermissionsDenied() =
+      notice("마이크와 블루투스 권한이 있어야 안경으로 대화할 수 있어요. 앱 설정에서 허용해 주세요.")
+
+  fun connectGlasses(activity: Activity) {
+    if (!_ui.value.sdkReady) {
+      notice("먼저 권한을 허용해 주세요.")
+      return
+    }
+    Wearables.startRegistration(activity)
+  }
+
+  fun disconnectGlasses(activity: Activity) {
+    setCamera(false) { PermissionStatus.Denied }
+    Wearables.startUnregistration(activity)
+  }
+
+  fun setCamera(on: Boolean, requestPermission: suspend (Permission) -> PermissionStatus) {
+    if (!on) {
+      camera.stop()
+      _ui.update { it.copy(cameraOn = false, cameraBusy = false) }
+      return
+    }
+    if (_ui.value.registration != RegistrationState.REGISTERED) {
+      notice("먼저 '안경 연결' 버튼으로 Meta AI 앱과 연결해 주세요.")
+      return
+    }
+    _ui.update { it.copy(cameraBusy = true) }
+    viewModelScope.launch {
+      val error = camera.start(requestPermission)
+      _ui.update { it.copy(cameraBusy = false, cameraOn = error == null) }
+      notice(error ?: "안경 카메라가 켜졌어요. 이제 \"이거 뭐야?\"처럼 물어보세요.")
+    }
+  }
+
+  // ---------- 대화 ----------
+
+  fun newConversation() {
+    stopTalking()
+    chat?.reset()
+    _ui.update { it.copy(messages = emptyList(), partial = "") }
+  }
+
+  /** 큰 버튼: 쉬고 있으면 대화 시작, 대화 중이면 멈춤. */
+  fun onTalkButton() {
+    if (_ui.value.phase == Phase.IDLE) startTalking() else stopTalking()
+  }
+
+  fun stopTalking() {
+    talkJob?.cancel()
+    talkJob = null
+    voice.cancelListening()
+    voice.stopSpeaking()
+    _ui.update { it.copy(phase = Phase.IDLE, partial = "") }
+  }
+
+  private fun ensureChat(): ClaudeChat? {
+    chat?.let { return it }
+    val key = prefs.getString(KEY_API, null)
+    if (key.isNullOrBlank()) {
+      notice("먼저 Claude API 키를 입력해 주세요.")
+      return null
+    }
+    return ClaudeChat(key).also { chat = it }
+  }
+
+  private fun startTalking() {
+    val currentChat = ensureChat() ?: return
+    if (!voice.isRecognitionAvailable()) {
+      notice("이 폰에서 음성 인식을 쓸 수 없어요. 'Google' 앱이 설치돼 있는지 확인해 주세요.")
+      return
+    }
+    talkJob =
+        viewModelScope.launch {
+          try {
+            conversationLoop(currentChat)
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            Log.e(TAG, "conversation failed", e)
+            notice("오류: ${e.message}")
+          } finally {
+            _ui.update { it.copy(phase = Phase.IDLE, partial = "") }
+          }
+        }
+  }
+
+  private suspend fun conversationLoop(currentChat: ClaudeChat) {
+    while (true) {
+      _ui.update { it.copy(phase = Phase.LISTENING, partial = "") }
+      val heard =
+          voice.listen(
+              onPartial = { text -> _ui.update { it.copy(partial = text) } },
+              onReady = { beep() },
+          )
+      _ui.update { it.copy(usingGlassesMic = voice.lastUsedGlassesMic) }
+
+      val question =
+          when (heard) {
+            is Heard.Text -> heard.text.trim()
+            Heard.Silence -> return
+            is Heard.Error -> {
+              notice(heard.message)
+              return
+            }
+          }
+
+      if (question.replace(".", "").trim() in STOP_WORDS) {
+        _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
+        voice.speak("네, 필요하면 또 불러 주세요.")
+        return
+      }
+
+      // 생각하는 동안: 카메라가 켜져 있으면 지금 장면을 찍어서 같이 보냅니다.
+      _ui.update { it.copy(phase = Phase.THINKING, partial = "") }
+      val photo = if (_ui.value.cameraOn) camera.captureJpeg() else null
+      if (_ui.value.cameraOn && photo == null) {
+        notice("안경 사진을 찍지 못해서 말로만 물어볼게요.")
+      }
+      _ui.update { it.copy(messages = it.messages + ChatItem(true, question, photo != null)) }
+
+      val answer =
+          try {
+            withContext(Dispatchers.IO) { currentChat.ask(question, photo) }
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            Log.e(TAG, "Claude request failed", e)
+            val msg = friendlyError(e)
+            _ui.update { it.copy(messages = it.messages + ChatItem(false, "⚠️ $msg")) }
+            _ui.update { it.copy(phase = Phase.SPEAKING) }
+            voice.speak(msg)
+            return
+          }
+
+      _ui.update { it.copy(messages = it.messages + ChatItem(false, answer), phase = Phase.SPEAKING) }
+      voice.speak(answer)
+
+      if (!_ui.value.continuous) return
+    }
+  }
+
+  private fun friendlyError(e: Exception): String =
+      when (e) {
+        is UnauthorizedException -> "API 키가 올바르지 않아요. 키를 다시 확인해 주세요."
+        is PermissionDeniedException -> "이 API 키로는 사용할 수 없는 기능이에요."
+        is RateLimitException -> "요청이 너무 많아요. 잠시 후 다시 해 주세요."
+        is OverloadedException -> "Claude 서버가 바빠요. 잠시 후 다시 해 주세요."
+        is BadRequestException ->
+            if (e.message?.contains("credit", ignoreCase = true) == true)
+                "API 크레딧이 부족해요. 콘솔에서 충전해 주세요."
+            else "요청에 문제가 있어요: ${e.message}"
+        is AnthropicIoException -> "인터넷 연결을 확인해 주세요."
+        else -> "Claude에게 묻지 못했어요: ${e.message}"
+      }
+
+  private fun beep() {
+    try {
+      ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70).apply {
+        startTone(ToneGenerator.TONE_PROP_BEEP, 150)
+        viewModelScope.launch {
+          kotlinx.coroutines.delay(400)
+          release()
+        }
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "beep failed", e)
+    }
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    camera.stop()
+    voice.release()
+  }
+}

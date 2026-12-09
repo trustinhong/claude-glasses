@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ClaudeGlasses" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorBackground">#FAF9F5</item>
+        <item name="android:windowBackground">#FAF9F5</item>
+    </style>
+</resources>
