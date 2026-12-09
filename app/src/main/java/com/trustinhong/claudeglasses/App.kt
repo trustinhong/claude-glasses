@@ -9,6 +9,9 @@ import java.io.StringWriter
 
 /** 앱이 갑자기 꺼지면 오류 내용을 파일에 남겨 두었다가, 다음 실행 때 화면에 보여 줍니다. */
 class App : Application() {
+  /** 화면과 상관없이 앱 전체에서 하나만 쓰는 대화 엔진 */
+  val assistant: Assistant by lazy { Assistant(this) }
+
   companion object {
     private const val CRASH_FILE = "last_crash.txt"
 

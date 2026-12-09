@@ -3,6 +3,7 @@ package com.trustinhong.claudeglasses
 import android.Manifest.permission.BLUETOOTH
 import android.Manifest.permission.BLUETOOTH_CONNECT
 import android.Manifest.permission.INTERNET
+import android.Manifest.permission.POST_NOTIFICATIONS
 import android.Manifest.permission.RECORD_AUDIO
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -12,12 +13,11 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.view.WindowManager
+import android.content.pm.PackageManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
-import androidx.activity.viewModels
 import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
@@ -30,15 +30,20 @@ import kotlinx.coroutines.sync.withLock
 
 class MainActivity : ComponentActivity() {
   companion object {
-    private val PERMISSIONS = arrayOf(BLUETOOTH, BLUETOOTH_CONNECT, INTERNET, RECORD_AUDIO)
+    private val PERMISSIONS =
+        arrayOf(BLUETOOTH, BLUETOOTH_CONNECT, INTERNET, RECORD_AUDIO, POST_NOTIFICATIONS)
+    private val REQUIRED = setOf(BLUETOOTH_CONNECT, RECORD_AUDIO)
   }
 
-  private val viewModel: MainViewModel by viewModels()
+  private val viewModel: Assistant
+    get() = (application as App).assistant
 
   private val androidPermissionLauncher =
       registerForActivityResult(RequestMultiplePermissions()) { result ->
-        if (result.values.all { it }) {
+        val granted = REQUIRED.all { p -> result[p] ?: (checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED) }
+        if (granted) {
           viewModel.onAndroidPermissionsGranted(this)
+          if (viewModel.ui.value.glassesMode) AssistantService.start(this)
         } else {
           viewModel.onAndroidPermissionsDenied()
         }
@@ -68,14 +73,16 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     if (showCrashReportIfAny()) return
     enableEdgeToEdge()
-    // 대화 중 화면이 꺼지면 연결이 끊길 수 있어서 앱을 켜 둔 동안은 화면을 유지합니다.
-    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     setContent {
       MainScreen(
           viewModel = viewModel,
           onConnectGlasses = { viewModel.connectGlasses(this) },
           onDisconnectGlasses = { viewModel.disconnectGlasses(this) },
           onCameraToggle = { on -> viewModel.setCamera(on, ::requestWearablesPermission) },
+          onGlassesModeToggle = { on ->
+            viewModel.setGlassesMode(on)
+            if (on) AssistantService.start(this) else AssistantService.stop(this)
+          },
       )
     }
   }

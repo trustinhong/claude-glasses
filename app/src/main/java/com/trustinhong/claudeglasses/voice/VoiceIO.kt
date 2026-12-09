@@ -2,6 +2,8 @@ package com.trustinhong.claudeglasses.voice
 
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Bundle
@@ -10,11 +12,15 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Log
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,15 +35,36 @@ sealed interface Heard {
   data class Error(val message: String) : Heard
 }
 
+data class TtsEngineOption(val pkg: String, val label: String)
+
+data class TtsVoiceOption(val name: String, val label: String, val online: Boolean)
+
+/** 목소리 설정 화면에 보여 줄 정보 */
+data class VoiceSettings(
+    val engines: List<TtsEngineOption> = emptyList(),
+    val engine: String = "",
+    val voices: List<TtsVoiceOption> = emptyList(),
+    val voice: String = "",
+    val rate: Float = 1.0f,
+    val ready: Boolean = false,
+)
+
 /**
  * 귀와 입: 안경 마이크(블루투스)로 한국어를 듣고, 답을 한국어로 읽어 줍니다.
  * - 듣는 동안에는 안경을 "통화용 마이크(SCO)"로 연결합니다. 안 되면 폰 마이크를 씁니다.
  * - 읽어 줄 때는 통화 연결을 풀어서 음악 경로(더 좋은 음질)로 안경 스피커에 나갑니다.
  */
-class VoiceIO(context: Context) {
+class VoiceIO(context: Context, private val prefs: SharedPreferences) {
   companion object {
     private const val TAG = "VoiceIO"
+    private const val KEY_ENGINE = "tts_engine"
+    private const val KEY_VOICE = "tts_voice"
+    private const val KEY_RATE = "tts_rate"
+    const val SAMSUNG_TTS = "com.samsung.SMT"
   }
+
+  private val _settings = MutableStateFlow(VoiceSettings(rate = prefs.getFloat(KEY_RATE, 1.0f)))
+  val settings: StateFlow<VoiceSettings> = _settings.asStateFlow()
 
   private val appContext = context.applicationContext
   private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -51,17 +78,90 @@ class VoiceIO(context: Context) {
     private set
 
   init {
-    tts =
-        TextToSpeech(appContext) { status ->
-          if (status == TextToSpeech.SUCCESS) {
-            val result = tts?.setLanguage(Locale.KOREAN)
-            ttsReady =
-                result != TextToSpeech.LANG_MISSING_DATA &&
-                    result != TextToSpeech.LANG_NOT_SUPPORTED
-            tts?.setSpeechRate(1.05f)
-          }
-          Log.i(TAG, "TTS ready=$ttsReady")
+    // 처음에는 삼성 TTS를 씁니다 (설치돼 있으면).
+    val saved = prefs.getString(KEY_ENGINE, null)
+    val samsungInstalled =
+        try {
+          appContext.packageManager.getPackageInfo(SAMSUNG_TTS, 0)
+          true
+        } catch (e: Exception) {
+          false
         }
+    createTts(saved ?: if (samsungInstalled) SAMSUNG_TTS else null)
+  }
+
+  /** 음성 엔진을 (다시) 만듭니다. pkg가 null이면 폰의 기본 엔진. */
+  private fun createTts(pkg: String?) {
+    ttsReady = false
+    _settings.value = _settings.value.copy(ready = false)
+    tts?.shutdown()
+    var created: TextToSpeech? = null
+    val listener =
+        TextToSpeech.OnInitListener { status ->
+          val engine = created ?: return@OnInitListener
+          if (status != TextToSpeech.SUCCESS) {
+            Log.w(TAG, "TTS init failed for $pkg")
+            return@OnInitListener
+          }
+          engine.setAudioAttributes(
+              AudioAttributes.Builder()
+                  .setUsage(AudioAttributes.USAGE_MEDIA)
+                  .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                  .build()
+          )
+          val result = engine.setLanguage(Locale.KOREAN)
+          ttsReady =
+              result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED
+          val voices =
+              try {
+                engine.voices
+                    ?.filter { it.locale.language == "ko" && !it.features.contains("notInstalled") }
+                    ?.sortedWith(compareBy<Voice>({ it.isNetworkConnectionRequired }, { it.name }))
+                    .orEmpty()
+              } catch (e: Exception) {
+                emptyList()
+              }
+          val saved = prefs.getString(KEY_VOICE, null)
+          voices.firstOrNull { it.name == saved }?.let { engine.voice = it }
+          engine.setSpeechRate(prefs.getFloat(KEY_RATE, 1.0f))
+          _settings.value =
+              _settings.value.copy(
+                  engines = engine.engines.map { TtsEngineOption(it.name, it.label) },
+                  engine = engine.defaultEngine.takeIf { pkg == null } ?: pkg ?: "",
+                  voices =
+                      voices.mapIndexed { i, v ->
+                        TtsVoiceOption(
+                            v.name,
+                            "목소리 ${i + 1}" + if (v.isNetworkConnectionRequired) " (온라인 고음질)" else "",
+                            v.isNetworkConnectionRequired,
+                        )
+                      },
+                  voice = engine.voice?.name ?: "",
+                  ready = ttsReady,
+              )
+          Log.i(TAG, "TTS ready=$ttsReady engine=$pkg voices=${voices.size}")
+        }
+    created = if (pkg.isNullOrEmpty()) TextToSpeech(appContext, listener) else TextToSpeech(appContext, listener, pkg)
+    tts = created
+  }
+
+  fun setEngine(pkg: String) {
+    prefs.edit().putString(KEY_ENGINE, pkg).remove(KEY_VOICE).apply()
+    createTts(pkg)
+  }
+
+  fun setVoice(name: String) {
+    val engine = tts ?: return
+    val v = engine.voices?.firstOrNull { it.name == name } ?: return
+    engine.voice = v
+    prefs.edit().putString(KEY_VOICE, name).apply()
+    _settings.value = _settings.value.copy(voice = name)
+  }
+
+  fun setRate(rate: Float) {
+    tts?.setSpeechRate(rate)
+    prefs.edit().putFloat(KEY_RATE, rate).apply()
+    _settings.value = _settings.value.copy(rate = rate)
   }
 
   fun isRecognitionAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(appContext)

@@ -6,8 +6,6 @@ import android.content.Context
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.util.Log
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
@@ -19,6 +17,8 @@ import com.trustinhong.claudeglasses.glasses.GlassesCamera
 import com.trustinhong.claudeglasses.voice.Heard
 import com.trustinhong.claudeglasses.voice.VoiceIO
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,20 +50,30 @@ data class UiState(
     val messages: List<ChatItem> = emptyList(),
     val notice: String? = null,
     val usingGlassesMic: Boolean = false,
+    /** 안경 모드: 화면이 꺼져도 동작 + 안경 터치로 시작 */
+    val glassesMode: Boolean = true,
 )
 
-class MainViewModel(app: Application) : AndroidViewModel(app) {
+/**
+ * 앱의 두뇌: 듣기 → Claude에게 묻기 → 읽어 주기.
+ * 화면이 꺼져도 계속 동작하도록 화면(Activity)과 분리된 앱 전체 객체로 둡니다.
+ */
+class Assistant(private val app: Application) {
   companion object {
-    private const val TAG = "MainViewModel"
+    private const val TAG = "Assistant"
     private const val PREFS = "settings"
     private const val KEY_API = "anthropic_api_key"
     private const val KEY_CONTINUOUS = "continuous"
     private const val KEY_MODEL = "model"
+    private const val KEY_GLASSES_MODE = "glasses_mode"
     private val STOP_WORDS = setOf("그만", "끝", "종료", "그만해", "끝내", "대화 끝", "됐어")
   }
 
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-  private val voice = VoiceIO(app)
+  private val voice = VoiceIO(app, prefs)
+  val voiceSettings = voice.settings
+  private var lastTrigger = 0L
   private val camera = GlassesCamera()
   private var chat: ClaudeChat? = null
   private var talkJob: Job? = null
@@ -74,6 +84,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
               hasApiKey = !prefs.getString(KEY_API, null).isNullOrBlank(),
               continuous = prefs.getBoolean(KEY_CONTINUOUS, true),
               model = ClaudeModel.fromId(prefs.getString(KEY_MODEL, null)),
+              glassesMode = prefs.getBoolean(KEY_GLASSES_MODE, true),
           )
       )
   val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -94,6 +105,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     stopTalking()
     chat = null
     _ui.update { it.copy(model = model, messages = emptyList(), notice = "${model.label}(으)로 바꿨어요. 새 대화로 시작합니다.") }
+  }
+
+  fun setGlassesMode(on: Boolean) {
+    prefs.edit().putBoolean(KEY_GLASSES_MODE, on).apply()
+    _ui.update { it.copy(glassesMode = on) }
   }
 
   fun setContinuous(on: Boolean) {
@@ -121,7 +137,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     result
         .onSuccess {
           _ui.update { it.copy(sdkReady = true) }
-          viewModelScope.launch {
+          scope.launch {
             Wearables.registrationState.collect { state -> _ui.update { it.copy(registration = state) } }
           }
         }
@@ -155,7 +171,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
       return
     }
     _ui.update { it.copy(cameraBusy = true) }
-    viewModelScope.launch {
+    scope.launch {
       val error = camera.start(requestPermission)
       _ui.update { it.copy(cameraBusy = false, cameraOn = error == null) }
       notice(error ?: "안경 카메라가 켜졌어요. 이제 \"이거 뭐야?\"처럼 물어보세요.")
@@ -200,7 +216,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
       return
     }
     talkJob =
-        viewModelScope.launch {
+        scope.launch {
           try {
             conversationLoop(currentChat)
           } catch (e: CancellationException) {
@@ -286,7 +302,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     try {
       ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70).apply {
         startTone(ToneGenerator.TONE_PROP_BEEP, 150)
-        viewModelScope.launch {
+        scope.launch {
           kotlinx.coroutines.delay(400)
           release()
         }
@@ -296,9 +312,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
-  override fun onCleared() {
-    super.onCleared()
-    camera.stop()
-    voice.release()
+  // ---------- 목소리 설정 ----------
+
+  fun setTtsEngine(pkg: String) = voice.setEngine(pkg)
+
+  fun setTtsVoice(name: String) = voice.setVoice(name)
+
+  fun setTtsRate(rate: Float) = voice.setRate(rate)
+
+  fun previewVoice() {
+    if (_ui.value.phase != Phase.IDLE) return
+    scope.launch { voice.speak("안녕하세요. 저는 안경 속 Claude예요. 이 목소리로 답해 드릴게요.") }
+  }
+
+  // ---------- 안경 터치 / 알림 버튼 ----------
+
+  /** 안경 터치나 알림의 버튼으로 들어온 시작/멈춤 요청 (연속 입력은 무시). */
+  fun onRemoteToggle() {
+    val now = System.currentTimeMillis()
+    if (now - lastTrigger < 800) return
+    lastTrigger = now
+    onTalkButton()
   }
 }

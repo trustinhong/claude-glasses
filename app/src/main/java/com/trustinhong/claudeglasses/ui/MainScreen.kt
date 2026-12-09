@@ -17,12 +17,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -35,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -56,9 +60,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.meta.wearable.dat.core.types.RegistrationState
+import com.trustinhong.claudeglasses.Assistant
 import com.trustinhong.claudeglasses.ChatItem
+import com.trustinhong.claudeglasses.voice.VoiceSettings
+import kotlin.math.roundToInt
 import com.trustinhong.claudeglasses.claude.ClaudeModel
-import com.trustinhong.claudeglasses.MainViewModel
 import com.trustinhong.claudeglasses.Phase
 import kotlinx.coroutines.delay
 
@@ -68,12 +74,14 @@ private val Paper = Color(0xFFFAF9F5)
 
 @Composable
 fun MainScreen(
-    viewModel: MainViewModel,
+    viewModel: Assistant,
     onConnectGlasses: () -> Unit,
     onDisconnectGlasses: () -> Unit,
     onCameraToggle: (Boolean) -> Unit,
+    onGlassesModeToggle: (Boolean) -> Unit,
 ) {
   val ui by viewModel.ui.collectAsStateWithLifecycle()
+  val voiceSettings by viewModel.voiceSettings.collectAsStateWithLifecycle()
   var showSettings by rememberSaveable { mutableStateOf(false) }
 
   MaterialTheme(colorScheme = lightColorScheme(primary = Clay, background = Paper, surface = Color.White)) {
@@ -89,38 +97,64 @@ fun MainScreen(
           }
         }
 
-        if (!ui.hasApiKey || showSettings) {
-          ApiKeyCard(
-              hasKey = ui.hasApiKey,
-              onSave = {
-                viewModel.saveApiKey(it)
-                showSettings = false
-              },
+        if (showSettings) {
+          // 설정 화면 (스크롤)
+          Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            ApiKeyCard(
+                hasKey = ui.hasApiKey,
+                onSave = {
+                  viewModel.saveApiKey(it)
+                  showSettings = false
+                },
+            )
+            Spacer(Modifier.height(8.dp))
+            ModelCard(selected = ui.model, onSelect = viewModel::setModel)
+            Spacer(Modifier.height(8.dp))
+            VoiceCard(
+                settings = voiceSettings,
+                onEngine = viewModel::setTtsEngine,
+                onVoice = viewModel::setTtsVoice,
+                onRate = viewModel::setTtsRate,
+                onPreview = viewModel::previewVoice,
+            )
+            Spacer(Modifier.height(8.dp))
+            GlassesCard(
+                registration = ui.registration,
+                sdkReady = ui.sdkReady,
+                cameraOn = ui.cameraOn,
+                cameraBusy = ui.cameraBusy,
+                continuous = ui.continuous,
+                glassesMode = ui.glassesMode,
+                onConnect = onConnectGlasses,
+                onDisconnect = onDisconnectGlasses,
+                onCameraToggle = onCameraToggle,
+                onContinuousToggle = viewModel::setContinuous,
+                onGlassesModeToggle = onGlassesModeToggle,
+                showDisconnect = true,
+            )
+          }
+        } else {
+          if (!ui.hasApiKey) {
+            ApiKeyCard(hasKey = false, onSave = viewModel::saveApiKey)
+            Spacer(Modifier.height(8.dp))
+          }
+          GlassesCard(
+              registration = ui.registration,
+              sdkReady = ui.sdkReady,
+              cameraOn = ui.cameraOn,
+              cameraBusy = ui.cameraBusy,
+              continuous = ui.continuous,
+              glassesMode = ui.glassesMode,
+              onConnect = onConnectGlasses,
+              onDisconnect = onDisconnectGlasses,
+              onCameraToggle = onCameraToggle,
+              onContinuousToggle = viewModel::setContinuous,
+              onGlassesModeToggle = onGlassesModeToggle,
+              showDisconnect = false,
           )
           Spacer(Modifier.height(8.dp))
+          Conversation(ui.messages, ui.partial, Modifier.weight(1f).fillMaxWidth())
         }
-
-        if (showSettings) {
-          ModelCard(selected = ui.model, onSelect = viewModel::setModel)
-          Spacer(Modifier.height(8.dp))
-        }
-
-        GlassesCard(
-            registration = ui.registration,
-            sdkReady = ui.sdkReady,
-            cameraOn = ui.cameraOn,
-            cameraBusy = ui.cameraBusy,
-            continuous = ui.continuous,
-            onConnect = onConnectGlasses,
-            onDisconnect = onDisconnectGlasses,
-            onCameraToggle = onCameraToggle,
-            onContinuousToggle = viewModel::setContinuous,
-            showDisconnect = showSettings,
-        )
-
-        Spacer(Modifier.height(8.dp))
-
-        Conversation(ui.messages, ui.partial, Modifier.weight(1f).fillMaxWidth())
 
         Spacer(Modifier.height(8.dp))
 
@@ -210,16 +244,71 @@ private fun ModelCard(selected: ClaudeModel, onSelect: (ClaudeModel) -> Unit) {
 }
 
 @Composable
+private fun VoiceCard(
+    settings: VoiceSettings,
+    onEngine: (String) -> Unit,
+    onVoice: (String) -> Unit,
+    onRate: (Float) -> Unit,
+    onPreview: () -> Unit,
+) {
+  Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+    Column(Modifier.padding(16.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("목소리", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        OutlinedButton(onClick = onPreview, enabled = settings.ready) { Text("미리 듣기") }
+      }
+      if (!settings.ready) {
+        Text("음성 엔진을 준비하는 중이에요…", fontSize = 12.sp, color = Color.Gray)
+      }
+      Spacer(Modifier.height(4.dp))
+      Text("음성 엔진", fontSize = 13.sp, color = Color.Gray)
+      settings.engines.forEach { engine ->
+        Row(
+            Modifier.fillMaxWidth().clickable { onEngine(engine.pkg) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+          RadioButton(selected = engine.pkg == settings.engine, onClick = { onEngine(engine.pkg) })
+          Text(engine.label)
+        }
+      }
+      if (settings.voices.isNotEmpty()) {
+        Spacer(Modifier.height(4.dp))
+        Text("한국어 목소리 (고르면 미리 듣기를 눌러 보세요)", fontSize = 13.sp, color = Color.Gray)
+        settings.voices.forEach { v ->
+          Row(
+              Modifier.fillMaxWidth().clickable { onVoice(v.name) },
+              verticalAlignment = Alignment.CenterVertically,
+          ) {
+            RadioButton(selected = v.name == settings.voice, onClick = { onVoice(v.name) })
+            Text(v.label)
+          }
+        }
+      }
+      Spacer(Modifier.height(4.dp))
+      Text("말 빠르기: ${"%.1f".format(settings.rate)}배", fontSize = 13.sp, color = Color.Gray)
+      Slider(
+          value = settings.rate,
+          onValueChange = { onRate((it * 10).roundToInt() / 10f) },
+          valueRange = 0.7f..1.5f,
+          steps = 7,
+      )
+    }
+  }
+}
+
+@Composable
 private fun GlassesCard(
     registration: RegistrationState,
     sdkReady: Boolean,
     cameraOn: Boolean,
     cameraBusy: Boolean,
     continuous: Boolean,
+    glassesMode: Boolean,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onCameraToggle: (Boolean) -> Unit,
     onContinuousToggle: (Boolean) -> Unit,
+    onGlassesModeToggle: (Boolean) -> Unit,
     showDisconnect: Boolean,
 ) {
   val registered = registration == RegistrationState.REGISTERED
@@ -261,6 +350,15 @@ private fun GlassesCard(
           if (cameraBusy) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
           else Switch(checked = cameraOn, onCheckedChange = onCameraToggle)
         }
+      }
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.TouchApp, contentDescription = null, tint = Ink)
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+          Text("안경 모드")
+          Text("안경 옆면을 톡 치면 Claude가 들어요. 화면이 꺼져도 동작해요", fontSize = 12.sp, color = Color.Gray)
+        }
+        Switch(checked = glassesMode, onCheckedChange = onGlassesModeToggle)
       }
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Filled.VolumeUp, contentDescription = null, tint = Ink)
