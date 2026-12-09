@@ -344,7 +344,10 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
             }
           }
       )
-      engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+      // 블루투스 스피커는 소리가 처음 나올 때 앞부분 0.5초쯤을 잘라 먹어서,
+      // 짧은 무음을 먼저 흘려 연결을 깨운 뒤에 말합니다.
+      engine.playSilentUtterance(700, TextToSpeech.QUEUE_FLUSH, "warmup$id")
+      engine.speak(text, TextToSpeech.QUEUE_ADD, null, id)
       cont.invokeOnCancellation { engine.stop() }
     }
   }
