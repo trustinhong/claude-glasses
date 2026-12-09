@@ -52,6 +52,8 @@ data class UiState(
     val messages: List<ChatItem> = emptyList(),
     val notice: String? = null,
     val usingGlassesMic: Boolean = false,
+    /** 설정: 안경 마이크로 들을지 (끄면 휴대폰 마이크) */
+    val useGlassesMic: Boolean = true,
     /** 안경 모드: 화면이 꺼져도 동작 + 안경 터치로 시작 */
     val glassesMode: Boolean = true,
     /** 카메라 점검 결과 (설정 화면에 표시) */
@@ -92,6 +94,7 @@ class Assistant(private val app: Application) {
           UiState(
               hasApiKey = !prefs.getString(KEY_API, null).isNullOrBlank(),
               continuous = prefs.getBoolean(KEY_CONTINUOUS, true),
+              useGlassesMic = prefs.getBoolean(com.trustinhong.claudeglasses.voice.KEY_USE_GLASSES_MIC, true),
               model = ClaudeModel.fromId(prefs.getString(KEY_MODEL, null)),
               glassesMode = prefs.getBoolean(KEY_GLASSES_MODE, true),
           )
@@ -119,6 +122,11 @@ class Assistant(private val app: Application) {
   fun setGlassesMode(on: Boolean) {
     prefs.edit().putBoolean(KEY_GLASSES_MODE, on).apply()
     _ui.update { it.copy(glassesMode = on) }
+  }
+
+  fun setUseGlassesMic(on: Boolean) {
+    prefs.edit().putBoolean(com.trustinhong.claudeglasses.voice.KEY_USE_GLASSES_MIC, on).apply()
+    _ui.update { it.copy(useGlassesMic = on) }
   }
 
   fun setContinuous(on: Boolean) {
@@ -391,7 +399,12 @@ class Assistant(private val app: Application) {
 
       val answer =
           try {
-            withContext(Dispatchers.IO) { currentChat.ask(question, photo) }
+            withContext(Dispatchers.IO) {
+              // 음성 인식이 헷갈린 다른 후보도 같이 보내면 Claude가 문맥으로 맞는 걸 고릅니다.
+              val alts = (heard as? Heard.Text)?.alternatives.orEmpty()
+              val q = if (alts.isEmpty()) question else "$question\n(음성 인식 다른 후보: ${alts.joinToString(" / ")})"
+              currentChat.ask(q, photo)
+            }
           } catch (e: CancellationException) {
             throw e
           } catch (e: Exception) {

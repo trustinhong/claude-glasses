@@ -132,6 +132,20 @@ fun MainScreen(
                 onPreview = viewModel::previewVoice,
             )
             Spacer(Modifier.height(8.dp))
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White)) {
+              Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                  Text("안경 마이크로 듣기", fontWeight = FontWeight.Bold)
+                  Text(
+                      "말을 잘 못 알아들으면 꺼 보세요. 끄면 휴대폰 마이크로 들어요 (휴대폰이 가까이 있어야 해요)",
+                      fontSize = 12.sp,
+                      color = Color.Gray,
+                  )
+                }
+                Switch(checked = ui.useGlassesMic, onCheckedChange = viewModel::setUseGlassesMic)
+              }
+            }
+            Spacer(Modifier.height(8.dp))
             GlassesCard(
                 registration = ui.registration,
                 sdkReady = ui.sdkReady,

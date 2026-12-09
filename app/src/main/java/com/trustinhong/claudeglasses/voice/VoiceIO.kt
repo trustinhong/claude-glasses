@@ -27,7 +27,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** 음성 인식 결과 */
 sealed interface Heard {
-  data class Text(val text: String) : Heard
+  data class Text(val text: String, val alternatives: List<String> = emptyList()) : Heard
 
   /** 아무 말도 안 들렸음 (조용히 대화 종료) */
   data object Silence : Heard
@@ -54,6 +54,8 @@ data class VoiceSettings(
  * - 듣는 동안에는 안경을 "통화용 마이크(SCO)"로 연결합니다. 안 되면 폰 마이크를 씁니다.
  * - 읽어 줄 때는 통화 연결을 풀어서 음악 경로(더 좋은 음질)로 안경 스피커에 나갑니다.
  */
+const val KEY_USE_GLASSES_MIC = "use_glasses_mic"
+
 class VoiceIO(context: Context, private val prefs: SharedPreferences) {
   companion object {
     private const val TAG = "VoiceIO"
@@ -196,7 +198,9 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
 
   /** 한 번 듣고 결과를 돌려줍니다. onPartial로 듣는 중인 문장을 실시간으로 알려 줍니다. */
   suspend fun listen(onPartial: (String) -> Unit, onReady: () -> Unit): Heard {
-    lastUsedGlassesMic = withContext(Dispatchers.Main) { routeToGlassesMic() }
+    lastUsedGlassesMic =
+        if (prefs.getBoolean(KEY_USE_GLASSES_MIC, true)) withContext(Dispatchers.Main) { routeToGlassesMic() }
+        else false
     try {
       return withContext(Dispatchers.Main) { listenOnce(onPartial, onReady) }
     } finally {
@@ -206,7 +210,7 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
 
   private suspend fun listenOnce(onPartial: (String) -> Unit, onReady: () -> Unit): Heard =
       suspendCancellableCoroutine { cont ->
-        val sr = recognizer ?: SpeechRecognizer.createSpeechRecognizer(appContext).also { recognizer = it }
+        val sr = recognizer ?: createRecognizer().also { recognizer = it }
         val intent =
             Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
               putExtra(
@@ -216,15 +220,15 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
               putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
               putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ko-KR")
               putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-              putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+              putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
               // 말을 잠깐 멈춰도 바로 끊기지 않도록
               putExtra(
                   RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                  1500L,
+                  2000L,
               )
               putExtra(
                   RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                  1500L,
+                  2000L,
               )
             }
         sr.setRecognitionListener(
@@ -255,9 +259,13 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
               }
 
               override fun onResults(results: Bundle?) {
-                val text =
-                    results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                finish(if (text.isNullOrBlank()) Heard.Silence else Heard.Text(text))
+                val all =
+                    results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                finish(
+                    if (all.isEmpty()) Heard.Silence
+                    else Heard.Text(all.first(), all.drop(1).distinct().filter { it != all.first() }))
               }
 
               override fun onError(error: Int) {
@@ -286,6 +294,22 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
           android.os.Handler(android.os.Looper.getMainLooper()).post { sr.cancel() }
         }
       }
+
+  /** 삼성 폰에서는 기본 음성 인식이 삼성 것일 수 있어서, 한국어를 더 잘 알아듣는 Google 음성 인식을 먼저 씁니다. */
+  private fun createRecognizer(): SpeechRecognizer {
+    val google =
+        appContext.packageManager
+            .queryIntentServices(Intent(android.speech.RecognitionService.SERVICE_INTERFACE), 0)
+            .map { it.serviceInfo }
+            .firstOrNull { it.packageName == "com.google.android.googlequicksearchbox" }
+    return if (google != null) {
+      Log.i(TAG, "using Google recognizer ${google.name}")
+      SpeechRecognizer.createSpeechRecognizer(
+          appContext, android.content.ComponentName(google.packageName, google.name))
+    } else {
+      SpeechRecognizer.createSpeechRecognizer(appContext)
+    }
+  }
 
   fun cancelListening() {
     recognizer?.cancel()
