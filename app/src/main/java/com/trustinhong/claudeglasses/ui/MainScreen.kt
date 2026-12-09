@@ -102,7 +102,7 @@ fun MainScreen(
           }
         }
 
-        if (update.available || update.downloading) {
+        if ((update.available || update.downloading) && !update.installing) {
           UpdateBanner(update, onUpdate = updater::downloadAndInstall)
           Spacer(Modifier.height(8.dp))
         }
@@ -110,18 +110,6 @@ fun MainScreen(
         if (showSettings) {
           // 설정 화면 (스크롤)
           Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-            CameraTestCard(ui.cameraTest, ui.cameraTesting, onCameraTest)
-            Spacer(Modifier.height(8.dp))
-            UpdateCard(update, onCheck = { updater.check(manual = true) }, onUpdate = updater::downloadAndInstall)
-            Spacer(Modifier.height(8.dp))
-            ApiKeyCard(
-                hasKey = ui.hasApiKey,
-                onSave = {
-                  viewModel.saveApiKey(it)
-                  showSettings = false
-                },
-            )
-            Spacer(Modifier.height(8.dp))
             ModelCard(selected = ui.model, onSelect = viewModel::setModel)
             Spacer(Modifier.height(8.dp))
             VoiceCard(
@@ -160,6 +148,25 @@ fun MainScreen(
                 onGlassesModeToggle = onGlassesModeToggle,
                 showDisconnect = true,
             )
+            Spacer(Modifier.height(8.dp))
+            UpdateCard(update, onCheck = { updater.check(manual = true) }, onUpdate = updater::downloadAndInstall)
+            Spacer(Modifier.height(8.dp))
+            CameraTestCard(ui.cameraTest, ui.cameraTesting, onCameraTest)
+            Spacer(Modifier.height(8.dp))
+            // API 키는 거의 바꿀 일이 없어서 맨 아래에 접어 둡니다.
+            var showKey by remember { mutableStateOf(false) }
+            if (showKey || !ui.hasApiKey) {
+              ApiKeyCard(
+                  hasKey = ui.hasApiKey,
+                  onSave = {
+                    viewModel.saveApiKey(it)
+                    showKey = false
+                  },
+              )
+            } else {
+              TextButton(onClick = { showKey = true }) { Text("Claude API 키 바꾸기", color = Color.Gray) }
+            }
+            Spacer(Modifier.height(16.dp))
           }
         } else {
           if (!ui.hasApiKey) {
@@ -324,7 +331,7 @@ private fun UpdateCard(update: UpdateState, onCheck: () -> Unit, onUpdate: () ->
           Text("지금: 빌드 ${update.currentBuild}", fontSize = 13.sp, color = Color.Gray)
         }
         when {
-          update.checking || update.downloading ->
+          update.checking || update.downloading || update.installing ->
               CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
           update.available -> Button(onClick = onUpdate) { Text("업데이트") }
           else -> OutlinedButton(onClick = onCheck) { Text("새 버전 확인") }

@@ -25,6 +25,8 @@ data class UpdateState(
     val latestBuild: Long? = null,
     val checking: Boolean = false,
     val downloading: Boolean = false,
+    /** 설치 화면을 띄운 뒤: 버튼을 다시 보여 주지 않아 두 번 설치되는 일을 막습니다. */
+    val installing: Boolean = false,
     val progress: Int = 0,
     val message: String? = null,
     val hasToken: Boolean = false,
@@ -48,6 +50,7 @@ class Updater(private val context: Context) {
           ))
   val state: StateFlow<UpdateState> = _state.asStateFlow()
   private var assetApiUrl: String? = null
+  private var installStartedAt = 0L
 
   private fun currentBuild(): Long =
       try {
@@ -67,6 +70,9 @@ class Updater(private val context: Context) {
   /** 새 버전이 있는지 확인합니다. manual=true면 결과를 문장으로 알려 줍니다. */
   fun check(manual: Boolean = false) {
     if (_state.value.checking || _state.value.downloading) return
+    // 설치 화면에서 '취소'하고 돌아온 경우 등: 1분이 지나면 다시 업데이트 버튼을 보여 줍니다.
+    if (_state.value.installing && System.currentTimeMillis() - installStartedAt < 60_000) return
+    _state.update { it.copy(installing = false) }
     _state.update { it.copy(checking = true, message = null) }
     scope.launch {
       val result = withContext(Dispatchers.IO) { runCatching { fetchLatest() } }
@@ -139,7 +145,7 @@ class Updater(private val context: Context) {
   /** 새 APK를 내려받고 설치 화면을 띄웁니다. */
   fun downloadAndInstall() {
     val url = assetApiUrl ?: return check(manual = true)
-    if (_state.value.downloading) return
+    if (_state.value.downloading || _state.value.installing) return
     _state.update { it.copy(downloading = true, progress = 0, message = null) }
     scope.launch {
       val result =
@@ -147,12 +153,14 @@ class Updater(private val context: Context) {
             runCatching {
               val file = File(context.cacheDir, "update.apk")
               download(url, file)
+              installStartedAt = System.currentTimeMillis()
               install(file)
             }
           }
       _state.update {
         it.copy(
             downloading = false,
+            installing = result.isSuccess,
             message =
                 result.exceptionOrNull()?.let { e ->
                   Log.w(TAG, "update failed", e)
