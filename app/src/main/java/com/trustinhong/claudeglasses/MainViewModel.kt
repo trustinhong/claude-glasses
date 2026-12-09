@@ -8,16 +8,11 @@ import android.media.ToneGenerator
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.anthropic.errors.AnthropicIoException
-import com.anthropic.errors.BadRequestException
-import com.anthropic.errors.OverloadedException
-import com.anthropic.errors.PermissionDeniedException
-import com.anthropic.errors.RateLimitException
-import com.anthropic.errors.UnauthorizedException
 import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.core.types.RegistrationState
+import com.trustinhong.claudeglasses.claude.ClaudeApiException
 import com.trustinhong.claudeglasses.claude.ClaudeChat
 import com.trustinhong.claudeglasses.glasses.GlassesCamera
 import com.trustinhong.claudeglasses.voice.Heard
@@ -254,16 +249,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   private fun friendlyError(e: Exception): String =
-      when (e) {
-        is UnauthorizedException -> "API 키가 올바르지 않아요. 키를 다시 확인해 주세요."
-        is PermissionDeniedException -> "이 API 키로는 사용할 수 없는 기능이에요."
-        is RateLimitException -> "요청이 너무 많아요. 잠시 후 다시 해 주세요."
-        is OverloadedException -> "Claude 서버가 바빠요. 잠시 후 다시 해 주세요."
-        is BadRequestException ->
-            if (e.message?.contains("credit", ignoreCase = true) == true)
-                "API 크레딧이 부족해요. 콘솔에서 충전해 주세요."
-            else "요청에 문제가 있어요: ${e.message}"
-        is AnthropicIoException -> "인터넷 연결을 확인해 주세요."
+      when {
+        e is ClaudeApiException && e.status == 401 -> "API 키가 올바르지 않아요. 키를 다시 확인해 주세요."
+        e is ClaudeApiException && e.status == 403 -> "이 API 키로는 사용할 수 없는 기능이에요."
+        e is ClaudeApiException && e.status == 429 -> "요청이 너무 많아요. 잠시 후 다시 해 주세요."
+        e is ClaudeApiException && e.status == 529 -> "Claude 서버가 바빠요. 잠시 후 다시 해 주세요."
+        e is ClaudeApiException && e.message?.contains("credit", ignoreCase = true) == true ->
+            "API 크레딧이 부족해요. 콘솔에서 충전해 주세요."
+        e is ClaudeApiException -> "Claude 오류 ${e.status}: ${e.message}"
+        e is java.io.IOException -> "인터넷 연결을 확인해 주세요."
         else -> "Claude에게 묻지 못했어요: ${e.message}"
       }
 

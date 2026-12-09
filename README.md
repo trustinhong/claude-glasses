@@ -21,7 +21,7 @@ Meta Ray-Ban 안경으로 Claude와 한국어 음성 대화를 하는 개인용 
 
 ## 구조
 
-- `claude/ClaudeChat.kt` — Claude API 호출 (Anthropic Java SDK)
+- `claude/ClaudeChat.kt` — Claude API 호출 (Messages API 직접 호출, 앱 용량을 줄이기 위해)
 - `glasses/GlassesCamera.kt` — Meta Wearables Device Access Toolkit 카메라 세션/사진
 - `voice/VoiceIO.kt` — 안드로이드 음성 인식(ko-KR) + TTS, 안경 블루투스 마이크 연결
 - `MainViewModel.kt`, `ui/MainScreen.kt` — 화면과 대화 흐름

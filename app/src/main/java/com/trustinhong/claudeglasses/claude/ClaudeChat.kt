@@ -1,28 +1,29 @@
 package com.trustinhong.claudeglasses.claude
 
-import com.anthropic.client.AnthropicClient
-import com.anthropic.client.okhttp.AnthropicOkHttpClient
-import com.anthropic.models.beta.AnthropicBeta
-import com.anthropic.models.beta.messages.BetaBase64ImageSource
-import com.anthropic.models.beta.messages.BetaCacheControlEphemeral
-import com.anthropic.models.beta.messages.BetaContentBlockParam
-import com.anthropic.models.beta.messages.BetaImageBlockParam
-import com.anthropic.models.beta.messages.BetaMessageParam
-import com.anthropic.models.beta.messages.BetaOutputConfig
-import com.anthropic.models.beta.messages.BetaStopReason
-import com.anthropic.models.beta.messages.BetaTextBlockParam
-import com.anthropic.models.beta.messages.MessageCreateParams
-import java.time.Duration
-import java.util.Base64
+import android.util.Base64
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Claude API 오류 (HTTP 상태 코드와 서버 메시지) */
+class ClaudeApiException(val status: Int, message: String) : Exception(message)
 
 /**
  * Claude와의 대화 한 묶음. 질문(+안경 사진)을 보내고 답을 받습니다.
+ *
+ * 공식 Java SDK는 앱 용량을 130MB로 키워서, 휴대폰에서 받기 쉽도록 Messages API를 직접 호출합니다.
  * 대화 기록은 앞에서부터 그대로 쌓기만 합니다 (중간을 고치지 않아야 캐시와 사고 과정이 유지됨).
  * 네트워크를 쓰므로 반드시 백그라운드 스레드에서 호출하세요.
  */
-class ClaudeChat(apiKey: String) {
+class ClaudeChat(private val apiKey: String) {
   companion object {
     const val MODEL = "claude-opus-5-5"
+    private const val ENDPOINT = "https://api.anthropic.com/v1/messages"
+    private const val API_VERSION = "2026-10-21"
+    private const val BETA_FALLBACK = "server-side-fallback-2026-07-01"
+    private const val MAX_RETRIES = 2
 
     private val SYSTEM_PROMPT =
         """
@@ -38,10 +39,7 @@ class ClaudeChat(apiKey: String) {
             .trimIndent()
   }
 
-  private val client: AnthropicClient =
-      AnthropicOkHttpClient.builder().apiKey(apiKey).timeout(Duration.ofSeconds(90)).build()
-
-  private val history = mutableListOf<BetaMessageParam>()
+  private val history = mutableListOf<JSONObject>()
 
   @Synchronized
   fun reset() {
@@ -51,49 +49,107 @@ class ClaudeChat(apiKey: String) {
   /** 질문을 보내고 Claude의 답(읽어줄 문장)을 돌려줍니다. */
   @Synchronized
   fun ask(question: String, jpeg: ByteArray?): String {
-    val blocks = mutableListOf<BetaContentBlockParam>()
+    val content = JSONArray()
     if (jpeg != null) {
-      blocks +=
-          BetaContentBlockParam.ofImage(
-              BetaImageBlockParam.builder()
-                  .source(
-                      BetaBase64ImageSource.builder()
-                          .data(Base64.getEncoder().encodeToString(jpeg))
-                          .mediaType(BetaBase64ImageSource.MediaType.IMAGE_JPEG)
-                          .build()
-                  )
-                  .build()
-          )
+      content.put(
+          JSONObject()
+              .put("type", "image")
+              .put(
+                  "source",
+                  JSONObject()
+                      .put("type", "base64")
+                      .put("media_type", "image/jpeg")
+                      .put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP)),
+              )
+      )
     }
-    blocks += BetaContentBlockParam.ofText(BetaTextBlockParam.builder().text(question).build())
-    val userMessage = BetaMessageParam.ofUserOfContentBlockParams(blocks)
+    content.put(JSONObject().put("type", "text").put("text", question))
+    val userMessage = JSONObject().put("role", "user").put("content", content)
 
-    val params =
-        MessageCreateParams.builder()
-            .model(MODEL)
-            .maxTokens(4096L)
-            .system(SYSTEM_PROMPT)
-            .messages(history + userMessage)
+    val messages = JSONArray()
+    history.forEach { messages.put(it) }
+    messages.put(userMessage)
+
+    val body =
+        JSONObject()
+            .put("model", MODEL)
+            .put("max_tokens", 4096)
+            .put("system", SYSTEM_PROMPT)
+            .put("messages", messages)
             // 음성 대화는 빠른 답이 중요해서 effort를 낮게 둡니다.
-            .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.LOW).build())
+            .put("output_config", JSONObject().put("effort", "low"))
             // 이전 대화(사진 포함)를 캐시해서 비용과 시간을 줄입니다.
-            .cacheControl(BetaCacheControlEphemeral.builder().build())
+            .put("cache_control", JSONObject().put("type", "ephemeral"))
             // 안전 필터가 거절하면 서버가 자동으로 다른 모델로 다시 시도합니다.
-            .fallbacksDefault()
-            .addBeta(AnthropicBeta.SERVER_SIDE_FALLBACK_2026_07_01)
-            .build()
+            .put("fallbacks", "default")
 
-    val response = client.beta().messages().create(params)
+    val response = postWithRetry(body.toString())
 
-    if (response.stopReason().orElse(null) == BetaStopReason.REFUSAL) {
+    if (response.optString("stop_reason") == "refusal") {
       return "죄송해요, 그 질문에는 답하기 어려워요."
     }
 
+    // 받은 내용(사고 과정 블록 포함)을 바꾸지 않고 그대로 기록에 붙입니다.
+    val assistantContent = response.getJSONArray("content")
     history += userMessage
-    history += response.toParam()
+    history += JSONObject().put("role", "assistant").put("content", assistantContent)
 
-    val text =
-        response.content().mapNotNull { block -> block.text().orElse(null)?.text() }.joinToString(" ").trim()
-    return text.ifEmpty { "답을 만들지 못했어요. 다시 한 번 말씀해 주세요." }
+    val text = buildString {
+      for (i in 0 until assistantContent.length()) {
+        val block = assistantContent.getJSONObject(i)
+        if (block.optString("type") == "text") {
+          if (isNotEmpty()) append(' ')
+          append(block.optString("text"))
+        }
+      }
+    }
+    return text.trim().ifEmpty { "답을 만들지 못했어요. 다시 한 번 말씀해 주세요." }
+  }
+
+  private fun postWithRetry(json: String): JSONObject {
+    var attempt = 0
+    while (true) {
+      try {
+        return post(json)
+      } catch (e: ClaudeApiException) {
+        val retryable = e.status == 429 || e.status == 529 || e.status >= 500
+        if (!retryable || attempt >= MAX_RETRIES) throw e
+      } catch (e: IOException) {
+        if (attempt >= MAX_RETRIES) throw e
+      }
+      attempt++
+      Thread.sleep(1_000L * attempt * attempt)
+    }
+  }
+
+  private fun post(json: String): JSONObject {
+    val conn = URL(ENDPOINT).openConnection() as HttpURLConnection
+    try {
+      conn.requestMethod = "POST"
+      conn.connectTimeout = 15_000
+      conn.readTimeout = 90_000
+      conn.doOutput = true
+      conn.setRequestProperty("content-type", "application/json")
+      conn.setRequestProperty("x-api-key", apiKey)
+      conn.setRequestProperty("anthropic-version", API_VERSION)
+      conn.setRequestProperty("anthropic-beta", BETA_FALLBACK)
+      conn.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+
+      val status = conn.responseCode
+      val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+      val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+      if (status !in 200..299) {
+        val message =
+            try {
+              JSONObject(text).getJSONObject("error").optString("message", text)
+            } catch (e: Exception) {
+              text.ifEmpty { "HTTP $status" }
+            }
+        throw ClaudeApiException(status, message)
+      }
+      return JSONObject(text)
+    } finally {
+      conn.disconnect()
+    }
   }
 }
