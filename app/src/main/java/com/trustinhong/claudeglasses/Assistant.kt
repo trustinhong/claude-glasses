@@ -156,6 +156,11 @@ class Assistant(private val app: Application) {
       notice("먼저 권한을 허용해 주세요.")
       return
     }
+    // 이미 연결돼 있는데 다시 등록하면 안경이 카메라 연결을 거부하는 문제가 있어서 막습니다.
+    if (_ui.value.registration == RegistrationState.REGISTERED) {
+      notice("이미 안경과 연결돼 있어요.")
+      return
+    }
     Wearables.startRegistration(activity)
   }
 
@@ -253,10 +258,6 @@ class Assistant(private val app: Application) {
         _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
         voice.speak("네, 말씀하세요.")
       }
-      // 카메라를 쓰는 중이면 듣기 시작과 동시에 안경 카메라를 켜 둡니다 (켜지는 데 몇 초 걸려서).
-      val cameraWarmup =
-          if (_ui.value.cameraOn) scope.async { camera.start { PermissionStatus.Denied } } else null
-      cameraJob = cameraWarmup
       _ui.update { it.copy(phase = Phase.LISTENING, partial = "") }
       val heard =
           voice.listen(
@@ -269,24 +270,18 @@ class Assistant(private val app: Application) {
           when (heard) {
             is Heard.Text -> heard.text.trim()
             Heard.Silence -> {
-              cameraWarmup?.cancel()
-              camera.stop()
               _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
               if (firstRound) voice.speak("잘 못 들었어요. 다시 톡 치고 말씀해 주세요.")
               else tone(ToneGenerator.TONE_PROP_NACK, 200)
               return
             }
             is Heard.Error -> {
-              cameraWarmup?.cancel()
-              camera.stop()
               notice(heard.message)
               return
             }
           }
 
       if (question.replace(".", "").trim() in STOP_WORDS) {
-        cameraWarmup?.cancel()
-        camera.stop()
         _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
         voice.speak("네, 필요하면 또 불러 주세요.")
         return
@@ -297,9 +292,17 @@ class Assistant(private val app: Application) {
       _ui.update { it.copy(phase = Phase.THINKING, partial = "") }
       tone(ToneGenerator.TONE_PROP_ACK, 150) // "알아들었어요" 소리
       startTicking()
+      // 안경 마이크(블루투스 통화 연결)를 쓰는 동안 카메라를 켜면 안경이 카메라를 끊어 버려서,
+      // 다 들은 다음에 카메라를 켭니다. 먼저 방금 안경으로 직접 찍은 사진이 있으면 그걸 씁니다.
+      val recent = withContext(Dispatchers.IO) { RecentPhoto.take(app) }
+      val cameraWarmup =
+          if (recent == null && _ui.value.cameraOn) {
+            scope.async { camera.start { PermissionStatus.Denied } }.also { cameraJob = it }
+          } else null
       var camError: String? = null
       val photo =
-          if (cameraWarmup != null) {
+          if (recent != null) recent
+          else if (cameraWarmup != null) {
             // 사진 한 장만 찍고 카메라는 바로 끕니다.
             try {
               camError =

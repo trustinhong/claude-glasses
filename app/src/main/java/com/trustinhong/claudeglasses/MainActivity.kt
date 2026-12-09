@@ -31,7 +31,14 @@ import kotlinx.coroutines.sync.withLock
 class MainActivity : ComponentActivity() {
   companion object {
     private val PERMISSIONS =
-        arrayOf(BLUETOOTH, BLUETOOTH_CONNECT, INTERNET, RECORD_AUDIO, POST_NOTIFICATIONS)
+        arrayOf(
+            BLUETOOTH,
+            BLUETOOTH_CONNECT,
+            INTERNET,
+            RECORD_AUDIO,
+            POST_NOTIFICATIONS,
+            android.Manifest.permission.READ_MEDIA_IMAGES,
+        )
     private val REQUIRED = setOf(BLUETOOTH_CONNECT, RECORD_AUDIO)
   }
 
