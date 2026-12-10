@@ -19,7 +19,7 @@ object RecentPhoto {
   private const val TAG = "RecentPhoto"
   private const val MAX_AGE_SEC = 300L
   private const val MAX_SIDE = 1280
-  private var lastUsedId = -1L
+  @Volatile private var lastUsedId = -1L
 
   /** 점검 화면용: 갤러리 권한과 가장 최근 사진 정보를 한 줄로 알려 줍니다. */
   fun describe(context: Context): String {
@@ -49,7 +49,7 @@ object RecentPhoto {
     }
   }
 
-  fun take(context: Context): ByteArray? {
+  fun take(context: Context, maxAgeSec: Long = MAX_AGE_SEC): ByteArray? {
     if (context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) !=
         PackageManager.PERMISSION_GRANTED &&
         context.checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) !=
@@ -57,7 +57,7 @@ object RecentPhoto {
       return null
     }
     return try {
-      val since = System.currentTimeMillis() / 1000 - MAX_AGE_SEC
+      val since = System.currentTimeMillis() / 1000 - maxAgeSec
       context.contentResolver
           .query(
               MediaStore.Images.Media.EXTERNAL_CONTENT_URI,

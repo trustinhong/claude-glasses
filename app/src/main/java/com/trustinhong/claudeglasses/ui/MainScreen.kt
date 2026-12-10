@@ -53,6 +53,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -481,7 +483,7 @@ private fun Conversation(messages: List<ChatItem>, partial: String, modifier: Mo
   if (count == 0) {
     Box(modifier, contentAlignment = Alignment.Center) {
       Text(
-          "아래 마이크 버튼을 누르고\n안경에 대고 말해 보세요.\n\n예) \"오늘 저녁 메뉴 추천해 줘\"\n카메라를 켜면) \"이거 뭐야?\"",
+          "안경 옆면을 톡 치거나\n아래 마이크 버튼을 누르고 말해 보세요.\n\n예) \"오늘 저녁 메뉴 추천해 줘\"\n예) \"이거 뭐야?\"\n\n안경 버튼으로 사진을 찍으면\nClaude가 바로 읽어 줘요.",
           color = Color.Gray,
           fontSize = 15.sp,
       )
@@ -505,11 +507,33 @@ private fun Bubble(item: ChatItem) {
             )
             .padding(12.dp)
     ) {
-      Text(
-          (if (item.withPhoto) "📷 " else "") + item.text,
-          color = Ink,
-          fontSize = 16.sp,
-      )
+      Column {
+        item.image?.let { bytes ->
+          val bitmap =
+              remember(bytes) {
+                android.graphics.BitmapFactory.decodeByteArray(
+                    bytes,
+                    0,
+                    bytes.size,
+                    android.graphics.BitmapFactory.Options().apply { inSampleSize = 2 },
+                )
+              }
+          if (bitmap != null) {
+            androidx.compose.foundation.Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "보낸 사진",
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)),
+                contentScale = androidx.compose.ui.layout.ContentScale.FillWidth,
+            )
+            Spacer(Modifier.height(6.dp))
+          }
+        }
+        Text(
+            (if (item.withPhoto && item.image == null) "📷 " else "") + item.text,
+            color = Ink,
+            fontSize = 16.sp,
+        )
+      }
     }
   }
 }

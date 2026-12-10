@@ -37,7 +37,13 @@ enum class Phase {
   SPEAKING,
 }
 
-data class ChatItem(val fromUser: Boolean, val text: String, val withPhoto: Boolean = false)
+class ChatItem(
+    val fromUser: Boolean,
+    val text: String,
+    val withPhoto: Boolean = false,
+    /** 같이 보낸 사진 (채팅창에 보여 줍니다) */
+    val image: ByteArray? = null,
+)
 
 data class UiState(
     val hasApiKey: Boolean = false,
@@ -73,6 +79,8 @@ class Assistant(private val app: Application) {
     private const val KEY_CONTINUOUS = "continuous"
     private const val KEY_MODEL = "model"
     private const val KEY_GLASSES_MODE = "glasses_mode"
+    private const val PHOTO_PROMPT =
+        "방금 안경으로 찍은 사진이에요. 무엇이 보이는지 두세 문장으로 알려 주세요. 글이나 문제가 있으면 그 내용을 중심으로 말해 주세요."
     private val VISUAL_WORDS =
         listOf("이거", "이게", "저거", "저게", "이건", "저건", "이것", "저것", "여기", "보여", "보이는", "봐 봐", "봐봐", "좀 봐", "읽어", "사진", "화면", "문제 풀", "이 문제", "무슨 글", "뭐라고 써", "뭐라고 적")
     private val STOP_WORDS = setOf("그만", "끝", "종료", "그만해", "끝내", "대화 끝", "됐어")
@@ -281,7 +289,17 @@ class Assistant(private val app: Application) {
     return ClaudeChat(key, _ui.value.model).also { chat = it }
   }
 
-  private fun startTalking() {
+  /** 안경 버튼으로 찍은 사진이 휴대폰에 들어왔을 때: 채팅창에 올리고 Claude가 바로 읽어 줍니다. */
+  fun onGlassesPhotoArrived() {
+    if (_ui.value.phase != Phase.IDLE) return // 대화 중이면 다음 질문 때 같이 보냅니다.
+    scope.launch {
+      val jpeg = withContext(Dispatchers.IO) { RecentPhoto.take(app, maxAgeSec = 120) } ?: return@launch
+      if (_ui.value.phase != Phase.IDLE) return@launch
+      startTalking(jpeg)
+    }
+  }
+
+  private fun startTalking(initialPhoto: ByteArray? = null) {
     val currentChat = ensureChat() ?: return
     if (!voice.isRecognitionAvailable()) {
       notice("이 폰에서 음성 인식을 쓸 수 없어요. 'Google' 앱이 설치돼 있는지 확인해 주세요.")
@@ -290,7 +308,7 @@ class Assistant(private val app: Application) {
     talkJob =
         scope.launch {
           try {
-            conversationLoop(currentChat)
+            conversationLoop(currentChat, initialPhoto)
           } catch (e: CancellationException) {
             throw e
           } catch (e: Exception) {
@@ -303,21 +321,28 @@ class Assistant(private val app: Application) {
         }
   }
 
-  private suspend fun conversationLoop(currentChat: ClaudeChat) {
+  private suspend fun conversationLoop(currentChat: ClaudeChat, initialPhoto: ByteArray? = null) {
     var firstRound = true
     while (true) {
+      // 방금 찍은 사진으로 시작한 대화면, 첫 번째는 듣지 않고 바로 사진을 읽어 줍니다.
+      val preset = if (firstRound) initialPhoto else null
       // 처음 불렀을 때는 말로 대답해서, 안경 터치가 Claude에게 닿았다는 걸 확실히 알려 줍니다.
-      if (firstRound) {
+      if (firstRound && preset == null) {
         _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
         voice.speak("네, 말씀하세요.")
       }
-      _ui.update { it.copy(phase = Phase.LISTENING, partial = "") }
-      val heard =
-          voice.listen(
-              onPartial = { text -> _ui.update { it.copy(partial = text) } },
-              onReady = { beep() },
-          )
-      _ui.update { it.copy(usingGlassesMic = voice.lastUsedGlassesMic) }
+      val heard: Heard =
+          if (preset != null) {
+            Heard.Text(PHOTO_PROMPT)
+          } else {
+            _ui.update { it.copy(phase = Phase.LISTENING, partial = "") }
+            voice
+                .listen(
+                    onPartial = { text -> _ui.update { it.copy(partial = text) } },
+                    onReady = { beep() },
+                )
+                .also { _ui.update { it.copy(usingGlassesMic = voice.lastUsedGlassesMic) } }
+          }
 
       val question =
           when (heard) {
@@ -347,7 +372,7 @@ class Assistant(private val app: Application) {
       startTicking()
       // 안경 마이크(블루투스 통화 연결)를 쓰는 동안 카메라를 켜면 안경이 카메라를 끊어 버려서,
       // 다 들은 다음에 카메라를 켭니다. 먼저 방금 안경으로 직접 찍은 사진이 있으면 그걸 씁니다.
-      val recent = withContext(Dispatchers.IO) { RecentPhoto.take(app) }
+      val recent = preset ?: withContext(Dispatchers.IO) { RecentPhoto.take(app) }
       // 스위치가 켜져 있거나, "이거 뭐야"처럼 눈앞의 것을 묻는 말이면 카메라를 씁니다.
       val wantsCamera =
           _ui.value.cameraOn ||
@@ -395,7 +420,17 @@ class Assistant(private val app: Application) {
         _ui.update { it.copy(phase = Phase.THINKING) }
         startTicking()
       }
-      _ui.update { it.copy(messages = it.messages + ChatItem(true, question, photo != null)) }
+      _ui.update {
+        it.copy(
+            messages =
+                it.messages +
+                    ChatItem(
+                        true,
+                        if (preset != null) "안경으로 찍은 사진" else question,
+                        photo != null,
+                        photo,
+                    ))
+      }
 
       val answer =
           try {

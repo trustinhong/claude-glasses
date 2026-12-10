@@ -54,6 +54,18 @@ class AssistantService : Service() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var mediaSession: MediaSession? = null
   private var wakeLock: android.os.PowerManager.WakeLock? = null
+  private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+  private val photoArrived = Runnable { assistant.onGlassesPhotoArrived() }
+
+  /** 휴대폰 갤러리에 새 사진이 들어오는지 지켜봅니다 (안경 버튼으로 찍은 사진을 Meta AI가 가져올 때). */
+  private val photoObserver =
+      object : android.database.ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) {
+          // 파일이 다 저장될 때까지 잠깐 기다렸다가 한 번만 처리합니다.
+          handler.removeCallbacks(photoArrived)
+          handler.postDelayed(photoArrived, 1500)
+        }
+      }
   private val assistant
     get() = (application as App).assistant
 
@@ -64,6 +76,12 @@ class AssistantService : Service() {
     createChannel()
     startInForeground(Phase.IDLE)
     setupMediaSession()
+    try {
+      contentResolver.registerContentObserver(
+          android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, photoObserver)
+    } catch (e: Exception) {
+      Log.w(TAG, "photo observer failed", e)
+    }
     scope.launch {
       assistant.ui.map { it.phase }.distinctUntilChanged().collect { phase ->
         updatePlaybackState(phase)
@@ -95,6 +113,10 @@ class AssistantService : Service() {
   }
 
   override fun onDestroy() {
+    handler.removeCallbacks(photoArrived)
+    try {
+      contentResolver.unregisterContentObserver(photoObserver)
+    } catch (e: Exception) {}
     holdCpu(false)
     mediaSession?.release()
     mediaSession = null
