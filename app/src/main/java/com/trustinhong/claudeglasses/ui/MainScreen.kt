@@ -154,7 +154,11 @@ fun MainScreen(
             Spacer(Modifier.height(8.dp))
             UpdateCard(update, onCheck = { updater.check(manual = true) }, onUpdate = updater::downloadAndInstall)
             Spacer(Modifier.height(8.dp))
-            CameraTestCard(ui.cameraTest, ui.cameraTesting, onCameraTest)
+            CameraTestCard(
+                "사진 버튼 연결: ${ui.buttonLink}" + (ui.cameraTest?.let { "\n$it" } ?: ""),
+                ui.cameraTesting,
+                onCameraTest,
+            )
             Spacer(Modifier.height(8.dp))
             // API 키는 거의 바꿀 일이 없어서 맨 아래에 접어 둡니다.
             var showKey by remember { mutableStateOf(false) }
@@ -195,6 +199,30 @@ fun MainScreen(
         }
 
         Spacer(Modifier.height(8.dp))
+
+        if (!showSettings && ui.hasApiKey) {
+          var typed by rememberSaveable { mutableStateOf("") }
+          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = typed,
+                onValueChange = { typed = it },
+                placeholder = { Text("글로 물어보기") },
+                maxLines = 3,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = {
+                  viewModel.sendText(typed)
+                  typed = ""
+                },
+                enabled = typed.isNotBlank(),
+            ) {
+              Text("보내기")
+            }
+          }
+          Spacer(Modifier.height(8.dp))
+        }
 
         Row(
             Modifier.fillMaxWidth(),

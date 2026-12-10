@@ -8,6 +8,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.meta.wearable.dat.camera.Camera
 import com.meta.wearable.dat.camera.Stream
 import com.meta.wearable.dat.camera.addCamera
+import com.meta.wearable.dat.camera.removeCamera
 import com.meta.wearable.dat.camera.types.PhotoData
 import com.meta.wearable.dat.camera.types.StreamConfiguration
 import com.meta.wearable.dat.camera.types.StreamState
@@ -18,10 +19,23 @@ import com.meta.wearable.dat.core.session.DeviceSession
 import com.meta.wearable.dat.core.session.DeviceSessionState
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
+import com.meta.wearable.dat.inputs.Inputs
+import com.meta.wearable.dat.inputs.addInputs
+import com.meta.wearable.dat.inputs.removeInputs
+import com.meta.wearable.dat.inputs.types.CapturePressType
+import com.meta.wearable.dat.inputs.types.InputEvent
+import com.meta.wearable.dat.inputs.types.InputSource
+import com.meta.wearable.dat.inputs.types.InputsConfiguration
+import com.meta.wearable.dat.inputs.types.InputsState
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,17 +62,44 @@ class GlassesCamera {
   private val _isReady = MutableStateFlow(false)
   val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
 
-  /** 카메라를 켭니다. 실패하면 사용자에게 보여줄 오류 문장을, 성공하면 null을 돌려줍니다. */
-  suspend fun start(requestPermission: suspend (Permission) -> PermissionStatus): String? {
-    if (stream != null && _isReady.value) return null
-    stop()
+  // ---------- 안경 버튼 듣기 (연결을 계속 유지) ----------
 
-    // 1) 세션 만들기
+  /** true면 카메라를 꺼도 안경과의 연결은 유지해서 사진 버튼 누름을 계속 받습니다. */
+  @Volatile var keepLink = false
+
+  /** 안경의 사진 버튼을 짧게 눌렀을 때 불립니다. */
+  @Volatile var onCapturePress: (() -> Unit)? = null
+
+  /** 점검 화면에 보여 줄 버튼 연결 상태 */
+  private val _linkStatus = MutableStateFlow("꺼짐")
+  val linkStatus: StateFlow<String> = _linkStatus.asStateFlow()
+
+  private val linkScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+  private var inputsJob: Job? = null
+  private var inputsSession: DeviceSession? = null
+
+  /** 연결된 세션을 돌려줍니다. 없거나 끊겼으면 새로 만듭니다. */
+  private suspend fun ensureSession(): Pair<DeviceSession?, String?> {
+    session?.let { current ->
+      when (current.state.value) {
+        DeviceSessionState.STARTED -> return current to null
+        DeviceSessionState.PAUSED -> {
+          current.resume()
+          val resumed =
+              withTimeoutOrNull(3_000) {
+                current.state.first { it == DeviceSessionState.STARTED || it == DeviceSessionState.STOPPED }
+              }
+          if (resumed == DeviceSessionState.STARTED) return current to null
+        }
+        else -> {}
+      }
+    }
+    shutdown()
     var error: String? = null
     val newSession =
         Wearables.createSession(selector)
             .onFailure { e, _ -> error = "안경 연결 실패: ${e.description}" }
-            .getOrNull() ?: return error ?: "안경을 찾지 못했어요."
+            .getOrNull() ?: return null to (error ?: "안경을 찾지 못했어요.")
     session = newSession
     newSession.start()
     val state =
@@ -68,9 +109,100 @@ class GlassesCamera {
           }
         }
     if (state != DeviceSessionState.STARTED) {
-      stop()
-      return "안경과 연결되지 않았어요. 안경을 쓰고(또는 케이스에서 꺼내고) Meta AI 앱에 연결돼 있는지 확인해 주세요."
+      shutdown()
+      return null to "안경과 연결되지 않았어요. 안경을 쓰고(또는 케이스에서 꺼내고) Meta AI 앱에 연결돼 있는지 확인해 주세요."
     }
+    return newSession to null
+  }
+
+  /**
+   * 안경 사진 버튼 듣기를 켭니다. 이미 켜져 있으면 아무것도 하지 않습니다.
+   * 실패하면 오류 문장을, 성공하면 null을 돌려줍니다.
+   */
+  suspend fun startButtonLink(): String? {
+    val current = session
+    if (current != null &&
+        current === inputsSession &&
+        current.state.value == DeviceSessionState.STARTED &&
+        inputsJob?.isActive == true) {
+      return null
+    }
+    _linkStatus.value = "연결 중"
+    val (s, err) = ensureSession()
+    if (s == null) {
+      _linkStatus.value = "실패: $err"
+      return err
+    }
+    inputsJob?.cancel()
+    try {
+      s.removeInputs()
+    } catch (e: Exception) {}
+    var error: String? = null
+    val inputs: Inputs? =
+        s.addInputs(InputsConfiguration(setOf(InputSource.CAPTURE_BUTTON), false))
+            .onFailure { e, _ -> error = "버튼 연결 실패: ${e.description}" }
+            .getOrNull()
+    if (inputs == null) {
+      _linkStatus.value = "실패: $error"
+      return error ?: "버튼 연결 실패"
+    }
+    inputsSession = s
+    _linkStatus.value = "버튼 준비 중"
+    inputsJob =
+        linkScope.launch {
+          launch {
+            inputs.state.collect {
+              _linkStatus.value =
+                  when (it) {
+                    InputsState.ACTIVE -> "켜짐 (사진 버튼을 누르면 Claude가 반응해요)"
+                    InputsState.ACTIVATING -> "버튼 준비 중"
+                    else -> "꺼짐 ($it)"
+                  }
+            }
+          }
+          launch {
+            inputs.errors.collect { e -> if (e != null) _linkStatus.value = "오류: ${e.description}" }
+          }
+          launch {
+            s.state.collect { st ->
+              if (st == DeviceSessionState.PAUSED) {
+                // 안경 옆면을 한 번 치면 연결이 잠깐 멈춥니다. 바로 다시 이어 줍니다.
+                delay(800)
+                try {
+                  s.resume()
+                } catch (e: Exception) {}
+              } else if (st == DeviceSessionState.STOPPED) {
+                _linkStatus.value = "끊김"
+              }
+            }
+          }
+          inputs.events.collect { event ->
+            Log.i(TAG, "input event $event")
+            if (event is InputEvent.Capture && event.pressType == CapturePressType.SHORT_PRESS) {
+              onCapturePress?.invoke()
+            }
+          }
+        }
+    return null
+  }
+
+  /** 버튼 연결이 살아 있는지 */
+  fun isButtonLinkAlive(): Boolean =
+      session?.state?.value == DeviceSessionState.STARTED &&
+          session === inputsSession &&
+          inputsJob?.isActive == true
+
+  // ---------- 카메라 ----------
+
+  /** 카메라를 켭니다. 실패하면 사용자에게 보여줄 오류 문장을, 성공하면 null을 돌려줍니다. */
+  suspend fun start(requestPermission: suspend (Permission) -> PermissionStatus): String? {
+    if (stream != null && _isReady.value) return null
+    releaseCamera()
+
+    // 1) 세션 (버튼 연결이 이미 있으면 그대로 씁니다)
+    var error: String? = null
+    val (newSession, sessionError) = ensureSession()
+    if (newSession == null) return sessionError
 
     // 2) 카메라 권한 (처음 한 번은 Meta AI 앱으로 넘어가서 허용)
     var status: PermissionStatus? = null
@@ -123,8 +255,9 @@ class GlassesCamera {
     return null
   }
 
-  fun stop() {
+  private fun releaseCamera() {
     _isReady.value = false
+    val hadCamera = camera != null
     try {
       camera?.close()
     } catch (e: Exception) {
@@ -132,12 +265,34 @@ class GlassesCamera {
     }
     camera = null
     stream = null
+    if (hadCamera) {
+      try {
+        session?.removeCamera()
+      } catch (e: Exception) {
+        Log.w(TAG, "removeCamera", e)
+      }
+    }
+  }
+
+  /** 카메라를 끕니다. 버튼 듣기가 켜져 있으면 안경과의 연결은 남겨 둡니다. */
+  fun stop() {
+    releaseCamera()
+    if (!keepLink) shutdown()
+  }
+
+  /** 카메라와 안경 연결을 모두 끊습니다. */
+  fun shutdown() {
+    releaseCamera()
+    inputsJob?.cancel()
+    inputsJob = null
+    inputsSession = null
     try {
       session?.stop()
     } catch (e: Exception) {
       Log.w(TAG, "session stop", e)
     }
     session = null
+    _linkStatus.value = "꺼짐"
   }
 
   /** 지금 안경이 보는 장면을 JPEG로 찍어 돌려줍니다. 카메라가 꺼져 있거나 실패하면 null. */

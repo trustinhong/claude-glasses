@@ -65,6 +65,8 @@ data class UiState(
     /** 카메라 점검 결과 (설정 화면에 표시) */
     val cameraTest: String? = null,
     val cameraTesting: Boolean = false,
+    /** 안경 사진 버튼 연결 상태 (설정 화면에 표시) */
+    val buttonLink: String = "꺼짐",
 )
 
 /**
@@ -140,6 +142,48 @@ class Assistant(private val app: Application) {
   fun setGlassesMode(on: Boolean) {
     prefs.edit().putBoolean(KEY_GLASSES_MODE, on).apply()
     _ui.update { it.copy(glassesMode = on) }
+    refreshButtonLink()
+  }
+
+  private var linkJob: Job? = null
+
+  /**
+   * 안경 모드가 켜져 있으면 안경과의 연결을 계속 유지해서, 안경 사진 버튼을 누르면 바로 알 수 있게 합니다.
+   * 대화 중(안경 마이크 사용 중)에는 연결이 끊길 수 있어서, 쉬는 동안 알아서 다시 연결합니다.
+   */
+  private fun refreshButtonLink() {
+    val want =
+        _ui.value.glassesMode &&
+            _ui.value.sdkReady &&
+            _ui.value.registration == RegistrationState.REGISTERED
+    camera.keepLink = want
+    if (!want) {
+      linkJob?.cancel()
+      linkJob = null
+      if (_ui.value.phase == Phase.IDLE && cameraJob == null) camera.shutdown()
+      return
+    }
+    if (linkJob?.isActive == true) return
+    camera.onCapturePress = { onPhotoShortcut() }
+    linkJob =
+        scope.launch {
+          var wait = 3_000L
+          while (true) {
+            val idle = _ui.value.phase == Phase.IDLE && cameraJob == null && !_ui.value.cameraTesting && !_ui.value.cameraBusy
+            if (idle && !camera.isButtonLinkAlive()) {
+              val err =
+                  try {
+                    camera.startButtonLink()
+                  } catch (e: CancellationException) {
+                    throw e
+                  } catch (e: Exception) {
+                    e.message ?: "오류"
+                  }
+              wait = if (err == null) 3_000L else minOf(wait * 2, 60_000L)
+            }
+            kotlinx.coroutines.delay(wait)
+          }
+        }
   }
 
   fun setUseGlassesMic(on: Boolean) {
@@ -173,8 +217,12 @@ class Assistant(private val app: Application) {
         .onSuccess {
           _ui.update { it.copy(sdkReady = true) }
           scope.launch {
-            Wearables.registrationState.collect { state -> _ui.update { it.copy(registration = state) } }
+            Wearables.registrationState.collect { state ->
+              _ui.update { it.copy(registration = state) }
+              refreshButtonLink()
+            }
           }
+          scope.launch { camera.linkStatus.collect { st -> _ui.update { it.copy(buttonLink = st) } } }
         }
         .onFailure { e, _ -> notice("Meta 안경 도구를 시작하지 못했어요: ${e.description}") }
   }
@@ -197,6 +245,10 @@ class Assistant(private val app: Application) {
 
   fun disconnectGlasses(activity: Activity) {
     setCamera(false) { PermissionStatus.Denied }
+    linkJob?.cancel()
+    linkJob = null
+    camera.keepLink = false
+    camera.shutdown()
     Wearables.startUnregistration(activity)
   }
 
@@ -266,6 +318,14 @@ class Assistant(private val app: Application) {
     stopTalking()
     chat?.reset()
     _ui.update { it.copy(messages = emptyList(), partial = "") }
+  }
+
+  /** 화면에서 글로 입력한 질문을 보냅니다 (올라온 사진에 대해 이어서 물을 때 등). */
+  fun sendText(text: String) {
+    val q = text.trim()
+    if (q.isEmpty()) return
+    if (_ui.value.phase != Phase.IDLE) stopTalking()
+    startTalking(typed = q)
   }
 
   /** 큰 버튼: 쉬고 있으면 대화 시작, 대화 중이면 멈춤. */
@@ -350,7 +410,7 @@ class Assistant(private val app: Application) {
     cameraJob = job
   }
 
-  private fun startTalking(initialPhoto: ByteArray? = null) {
+  private fun startTalking(initialPhoto: ByteArray? = null, typed: String? = null) {
     val currentChat = ensureChat() ?: return
     if (!voice.isRecognitionAvailable()) {
       notice("이 폰에서 음성 인식을 쓸 수 없어요. 'Google' 앱이 설치돼 있는지 확인해 주세요.")
@@ -359,7 +419,7 @@ class Assistant(private val app: Application) {
     talkJob =
         scope.launch {
           try {
-            conversationLoop(currentChat, initialPhoto)
+            conversationLoop(currentChat, initialPhoto, typed)
           } catch (e: CancellationException) {
             throw e
           } catch (e: Exception) {
@@ -372,18 +432,24 @@ class Assistant(private val app: Application) {
         }
   }
 
-  private suspend fun conversationLoop(currentChat: ClaudeChat, initialPhoto: ByteArray? = null) {
+  private suspend fun conversationLoop(
+      currentChat: ClaudeChat,
+      initialPhoto: ByteArray? = null,
+      typed: String? = null,
+  ) {
     var firstRound = true
     while (true) {
       // 방금 찍은 사진으로 시작한 대화면, 첫 번째는 듣지 않고 바로 사진을 읽어 줍니다.
       val preset = if (firstRound) initialPhoto else null
       // 처음 불렀을 때는 말로 대답해서, 안경 터치가 Claude에게 닿았다는 걸 확실히 알려 줍니다.
-      if (firstRound && preset == null) {
+      if (firstRound && preset == null && typed == null) {
         _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
         voice.speak("네, 말씀하세요.")
       }
       val heard: Heard =
-          if (preset != null) {
+          if (typed != null) {
+            Heard.Text(typed) // 화면에서 글로 입력한 질문
+          } else if (preset != null) {
             Heard.Text(PHOTO_PROMPT)
           } else {
             _ui.update { it.copy(phase = Phase.LISTENING, partial = "") }
@@ -423,12 +489,12 @@ class Assistant(private val app: Application) {
       startTicking()
       // 안경 마이크(블루투스 통화 연결)를 쓰는 동안 카메라를 켜면 안경이 카메라를 끊어 버려서,
       // 다 들은 다음에 카메라를 켭니다. 먼저 방금 안경으로 직접 찍은 사진이 있으면 그걸 씁니다.
-      val recent = preset ?: withContext(Dispatchers.IO) { RecentPhoto.take(app) }
+      val recent = preset ?: if (typed != null) null else withContext(Dispatchers.IO) { RecentPhoto.take(app) }
       // 스위치가 켜져 있거나, "이거 뭐야"처럼 눈앞의 것을 묻는 말이면 카메라를 씁니다.
       val wantsCamera =
-          _ui.value.cameraOn ||
+          typed == null && (_ui.value.cameraOn ||
               (_ui.value.registration == RegistrationState.REGISTERED &&
-                  VISUAL_WORDS.any { question.contains(it) })
+                  VISUAL_WORDS.any { question.contains(it) }))
       val cameraWarmup =
           if (recent == null && wantsCamera) {
             scope
@@ -507,7 +573,7 @@ class Assistant(private val app: Application) {
       _ui.update { it.copy(messages = it.messages + ChatItem(false, answer), phase = Phase.SPEAKING) }
       voice.speak(answer)
 
-      if (!_ui.value.continuous) return
+      if (typed != null || !_ui.value.continuous) return
     }
   }
 
