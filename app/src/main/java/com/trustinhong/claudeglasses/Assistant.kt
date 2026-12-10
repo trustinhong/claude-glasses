@@ -79,8 +79,18 @@ class Assistant(private val app: Application) {
     private const val KEY_CONTINUOUS = "continuous"
     private const val KEY_MODEL = "model"
     private const val KEY_GLASSES_MODE = "glasses_mode"
-    private const val PHOTO_PROMPT =
-        "방금 안경으로 찍은 사진이에요. 무엇이 보이는지 두세 문장으로 알려 주세요. 글이나 문제가 있으면 그 내용을 중심으로 말해 주세요."
+    private val PHOTO_PROMPT =
+        """
+        방금 안경으로 찍은 사진이에요. 따로 질문은 없으니, 사진에 맞는 가장 쓸모 있는 반응을 알아서 해 주세요.
+        - 수학 문제나 시험 문제가 보이면: 바로 풀어 주세요. 답을 먼저 말하고, 핵심 풀이를 서너 문장으로 말해 주세요.
+        - 간판, 팻말, 표지판, 안내문이 보이면: 뭐라고 쓰여 있는지와 그게 어떤 곳이나 무슨 뜻인지 알려 주세요. 어디인지 짐작되면 말해 주세요.
+        - 외국어가 보이면: 한국어로 옮겨 주세요.
+        - 글, 문서, 화면이 보이면: 핵심 내용을 요약해 주세요.
+        - 물건, 음식, 식물, 동물, 건물이 보이면: 무엇인지와 알아 두면 좋은 점 한 가지를 말해 주세요.
+        - 그 밖에는: 보이는 장면을 두세 문장으로 설명해 주세요.
+        "사진에는" 같은 말은 빼고 바로 본론부터 말해 주세요.
+        """
+            .trimIndent()
     private val VISUAL_WORDS =
         listOf("이거", "이게", "저거", "저게", "이건", "저건", "이것", "저것", "여기", "보여", "보이는", "봐 봐", "봐봐", "좀 봐", "읽어", "사진", "화면", "문제 풀", "이 문제", "무슨 글", "뭐라고 써", "뭐라고 적")
     private val STOP_WORDS = setOf("그만", "끝", "종료", "그만해", "끝내", "대화 끝", "됐어")
