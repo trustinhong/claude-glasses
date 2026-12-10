@@ -309,6 +309,47 @@ class Assistant(private val app: Application) {
     }
   }
 
+  /** 안경을 두 번 톡톡 치거나 화면의 카메라 버튼을 눌렀을 때: 앱이 직접 사진을 찍어 Claude가 바로 반응합니다. */
+  fun onPhotoShortcut() {
+    if (_ui.value.phase != Phase.IDLE) return
+    if (_ui.value.registration != RegistrationState.REGISTERED) {
+      notice("먼저 안경을 연결해 주세요.")
+      return
+    }
+    _ui.update { it.copy(phase = Phase.THINKING, partial = "") }
+    tone(ToneGenerator.TONE_PROP_ACK, 150)
+    val job =
+        scope.launch {
+          var jpeg: ByteArray? = null
+          var error: String? = null
+          try {
+            error = camera.start { PermissionStatus.Denied }
+            if (error != null) {
+              kotlinx.coroutines.delay(1500)
+              error = camera.start { PermissionStatus.Denied }
+            }
+            if (error == null) jpeg = camera.captureJpeg()
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            error = e.message
+          } finally {
+            camera.stop()
+          }
+          cameraJob = null
+          _ui.update { it.copy(phase = Phase.IDLE) }
+          if (jpeg != null) {
+            startTalking(jpeg)
+          } else {
+            notice("안경 사진 실패: ${error ?: "사진을 받지 못했어요"}")
+            _ui.update { it.copy(phase = Phase.SPEAKING) }
+            voice.speak("안경 카메라를 켜지 못했어요.")
+            _ui.update { it.copy(phase = Phase.IDLE) }
+          }
+        }
+    cameraJob = job
+  }
+
   private fun startTalking(initialPhoto: ByteArray? = null) {
     val currentChat = ensureChat() ?: return
     if (!voice.isRecognitionAvailable()) {

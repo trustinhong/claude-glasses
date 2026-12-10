@@ -214,6 +214,12 @@ fun MainScreen(
                 fontSize = 13.sp,
                 color = Ink,
             )
+            if (ui.phase == Phase.IDLE) {
+              Spacer(Modifier.height(4.dp))
+              OutlinedButton(onClick = viewModel::onPhotoShortcut) {
+                Icon(Icons.Filled.PhotoCamera, contentDescription = "안경으로 찍어 물어보기", tint = Clay)
+              }
+            }
           }
         }
       }

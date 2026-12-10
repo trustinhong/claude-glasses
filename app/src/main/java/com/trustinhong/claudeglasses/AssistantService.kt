@@ -241,6 +241,12 @@ class AssistantService : Service() {
                   assistant.onRemoteToggle()
                   return true
                 }
+                // 안경 두 번 톡톡 (다음 곡 신호) → 사진 찍어 바로 물어보기
+                KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                  Log.i(TAG, "media next → photo")
+                  assistant.onPhotoShortcut()
+                  return true
+                }
               }
             }
             return super.onMediaButtonEvent(mediaButtonIntent)
@@ -249,6 +255,8 @@ class AssistantService : Service() {
           override fun onPlay() = assistant.onRemoteToggle()
 
           override fun onPause() = assistant.onRemoteToggle()
+
+          override fun onSkipToNext() = assistant.onPhotoShortcut()
         }
     )
     session.isActive = true
@@ -265,6 +273,7 @@ class AssistantService : Service() {
                 PlaybackState.ACTION_PLAY or
                     PlaybackState.ACTION_PAUSE or
                     PlaybackState.ACTION_PLAY_PAUSE or
+                    PlaybackState.ACTION_SKIP_TO_NEXT or
                     PlaybackState.ACTION_STOP
             )
             .setState(state, 0, 1f)
