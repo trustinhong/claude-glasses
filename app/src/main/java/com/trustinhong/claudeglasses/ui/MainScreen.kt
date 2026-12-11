@@ -139,6 +139,7 @@ fun MainScreen(
             Spacer(Modifier.height(8.dp))
             GlassesCard(
                 registration = ui.registration,
+                buttonLink = ui.buttonLink,
                 sdkReady = ui.sdkReady,
                 cameraOn = ui.cameraOn,
                 cameraBusy = ui.cameraBusy,
@@ -182,6 +183,7 @@ fun MainScreen(
           }
           GlassesCard(
               registration = ui.registration,
+              buttonLink = ui.buttonLink,
               sdkReady = ui.sdkReady,
               cameraOn = ui.cameraOn,
               cameraBusy = ui.cameraBusy,
@@ -435,6 +437,7 @@ private fun VoiceCard(
 @Composable
 private fun GlassesCard(
     registration: RegistrationState,
+    buttonLink: String,
     sdkReady: Boolean,
     cameraOn: Boolean,
     cameraBusy: Boolean,
@@ -458,10 +461,10 @@ private fun GlassesCard(
         Spacer(Modifier.width(8.dp))
         Text(
             when (registration) {
-              RegistrationState.REGISTERED -> "안경 연결됨"
+              RegistrationState.REGISTERED -> "① 메타 AI 앱에 등록됨"
               RegistrationState.REGISTERING -> "Meta AI 앱에서 연결 중…"
               RegistrationState.UNREGISTERING -> "연결 해제 중…"
-              else -> if (sdkReady) "안경 연결 안 됨" else "권한 확인 중…"
+              else -> if (sdkReady) "① 메타 AI 앱에 등록 안 됨" else "권한 확인 중…"
             },
             fontWeight = FontWeight.Bold,
         )
@@ -475,6 +478,38 @@ private fun GlassesCard(
         }
       }
       if (registered) {
+        // ② 지금 이 순간 Claude 앱이 안경과 실제로 이어져 있는지
+        val live = buttonLink.startsWith("켜짐")
+        val trying = buttonLink.contains("중")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Box(
+              Modifier.size(10.dp)
+                  .background(
+                      if (live) Color(0xFF3B8A3E) else if (trying) Color(0xFFE0A030) else Color(0xFFB0AEA5),
+                      CircleShape,
+                  )
+          )
+          Spacer(Modifier.width(8.dp))
+          Text(
+              when {
+                live -> "② Claude 앱 ↔ 안경: 연결됨"
+                trying -> "② Claude 앱 ↔ 안경: 연결하는 중…"
+                !glassesMode -> "② Claude 앱 ↔ 안경: 꺼 둠 (메타 AI만 사용 중)"
+                else -> "② Claude 앱 ↔ 안경: 연결 안 됨"
+              },
+              fontWeight = FontWeight.Bold,
+          )
+        }
+        Text(
+            when {
+              live -> "안경 사진 버튼을 누르거나 옆면을 톡 치면 Claude가 반응해요. \"헤이 메타\"는 메타 AI가 받아요."
+              trying -> "안경을 쓰고 잠시 기다려 주세요."
+              !glassesMode -> "아래 '안경 모드'를 켜면 Claude가 안경 버튼을 받아요."
+              else -> "안경을 쓰고 있는지, 메타 AI 앱에 안경이 연결돼 있는지 확인해 주세요. ($buttonLink)"
+            },
+            fontSize = 12.sp,
+            color = Color.Gray,
+        )
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
           Icon(Icons.Filled.PhotoCamera, contentDescription = null, tint = Ink)
