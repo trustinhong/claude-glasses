@@ -37,7 +37,6 @@ class MainActivity : ComponentActivity() {
             INTERNET,
             RECORD_AUDIO,
             POST_NOTIFICATIONS,
-            android.Manifest.permission.READ_MEDIA_IMAGES,
         )
     private val REQUIRED = setOf(BLUETOOTH_CONNECT, RECORD_AUDIO)
   }
@@ -118,17 +117,11 @@ class MainActivity : ComponentActivity() {
   }
 
   /** 화면이 꺼져도 삼성 절전 기능이 앱을 멈추지 않도록 "배터리 제한 없음"을 요청합니다. */
-  @android.annotation.SuppressLint("BatteryLife")
   private fun askBatteryExemption() {
+    // 직접 "제한 해제"를 요청하는 대신 알림만 띄웁니다. (그 요청 권한은 구글 보안 검사에서 의심을 삽니다.)
     val pm = getSystemService(android.os.PowerManager::class.java)
     if (pm.isIgnoringBatteryOptimizations(packageName)) return
-    try {
-      startActivity(
-          android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-              .setData(android.net.Uri.parse("package:$packageName")))
-    } catch (e: Exception) {
-      android.util.Log.w("MainActivity", "battery exemption request failed", e)
-    }
+    viewModel.showBatteryHint()
   }
 
   private fun showCrashReportIfAny(): Boolean {

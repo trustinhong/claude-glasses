@@ -3,7 +3,6 @@ package com.trustinhong.claudeglasses.update
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.CoroutineScope
@@ -99,7 +98,6 @@ class Updater(private val context: Context) {
         e is HttpError && (e.code == 404 || e.code == 401 || e.code == 403) ->
             if (_state.value.hasToken) "GitHub 토큰이 맞지 않아요. 다시 넣어 주세요."
             else "업데이트 서버가 잠깐 막혔어요. 조금 뒤에 다시 눌러 주세요."
-        e is NeedsPermission -> "'이 출처 허용'을 켜고 돌아와서 업데이트를 다시 눌러 주세요."
         e is java.io.IOException -> "인터넷 연결을 확인해 주세요."
         else -> "업데이트 실패: ${e.message}"
       }
@@ -143,79 +141,20 @@ class Updater(private val context: Context) {
     }
   }
 
-  /** 새 APK를 내려받고 설치 화면을 띄웁니다. */
+  /**
+   * 새 버전 파일을 브라우저로 엽니다. 브라우저가 내려받으면 그 파일을 눌러 설치합니다.
+   * (앱이 스스로 다른 앱 파일을 내려받아 설치하면 구글 보안 검사가 "유해한 앱"으로 의심해서, 브라우저에 맡깁니다.)
+   */
   fun downloadAndInstall() {
-    val url = assetApiUrl ?: return check(manual = true)
-    if (_state.value.downloading || _state.value.installing) return
-    _state.update { it.copy(downloading = true, progress = 0, message = null) }
-    scope.launch {
-      val result =
-          runCatching {
-            val file = File(context.cacheDir, "update.apk")
-            withContext(Dispatchers.IO) { download(url, file) }
-            installStartedAt = System.currentTimeMillis()
-            install(file)
-          }
-      _state.update {
-        it.copy(
-            downloading = false,
-            installing = result.isSuccess,
-            message =
-                result.exceptionOrNull()?.let { e ->
-                  Log.w(TAG, "update failed", e)
-                  friendly(e)
-                } ?: "설치 화면이 뜨면 '업데이트'를 눌러 주세요.")
-      }
-    }
-  }
-
-  private fun download(apiUrl: String, file: File) {
-    val conn = openFollowing(apiUrl, "application/octet-stream")
     try {
-      if (conn.responseCode != 200) throw HttpError(conn.responseCode)
-      val total = conn.contentLengthLong
-      conn.inputStream.use { input ->
-        file.outputStream().use { out ->
-          val buf = ByteArray(64 * 1024)
-          var done = 0L
-          while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            out.write(buf, 0, n)
-            done += n
-            if (total > 0) {
-              val p = (done * 100 / total).toInt()
-              if (p != _state.value.progress) _state.update { it.copy(progress = p) }
-            }
-          }
-        }
-      }
-    } finally {
-      conn.disconnect()
-    }
-  }
-
-  /** 안드로이드 기본 설치 화면으로 새 APK를 엽니다 (브라우저에서 받은 파일을 누르는 것과 같은 방식). */
-  private fun install(file: File) {
-    // 처음 한 번은 "이 앱에서 설치 허용"이 필요해요.
-    if (!context.packageManager.canRequestPackageInstalls()) {
       context.startActivity(
-          Intent(
-                  android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                  android.net.Uri.parse("package:${context.packageName}"))
+          Intent(Intent.ACTION_VIEW, android.net.Uri.parse(APK_URL))
               .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-      throw NeedsPermission()
+      _state.update { it.copy(message = "브라우저에서 내려받기가 끝나면 '열기'를 눌러 설치해 주세요.") }
+    } catch (e: Exception) {
+      _state.update { it.copy(message = "브라우저를 열지 못했어요.") }
     }
-    val uri =
-        androidx.core.content.FileProvider.getUriForFile(
-            context, "${context.packageName}.files", file)
-    context.startActivity(
-        Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
   }
-
-  private class NeedsPermission : Exception("설치 허용 필요")
 
   companion object {
     private const val TAG = "Updater"

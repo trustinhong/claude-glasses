@@ -249,6 +249,9 @@ class Assistant(private val app: Application) {
     _ui.update { it.copy(continuous = on) }
   }
 
+  fun showBatteryHint() =
+      notice("화면이 꺼지면 멈출 때: 설정 → 애플리케이션 → Claude 안경 → 배터리 → '제한 없음'으로 바꿔 주세요.")
+
   fun clearNotice() = _ui.update { it.copy(notice = null) }
 
   private fun notice(msg: String) = _ui.update { it.copy(notice = msg) }
@@ -365,7 +368,6 @@ class Assistant(private val app: Application) {
         lines += if (shot != null) "사진 찍기: 성공 (${shot.size / 1024}KB)" else "사진 찍기: 실패"
       }
       camera.stop()
-      lines += withContext(Dispatchers.IO) { RecentPhoto.describe(app) }
       show(done = true)
     }
   }
@@ -416,17 +418,6 @@ class Assistant(private val app: Application) {
       return null
     }
     return ClaudeChat(key, _ui.value.model).also { chat = it }
-  }
-
-  /** 안경 버튼으로 찍은 사진이 휴대폰에 들어왔을 때: 채팅창에 올리고 Claude가 바로 읽어 줍니다. */
-  fun onGlassesPhotoArrived() {
-    // 사진 버튼으로 찍은 사진은 이제 메타 것으로만 둡니다 (클로드에게는 옆면 두 번 톡톡으로 보냅니다).
-    if (true) return
-    scope.launch {
-      val jpeg = withContext(Dispatchers.IO) { RecentPhoto.take(app, maxAgeSec = 120) } ?: return@launch
-      if (_ui.value.phase != Phase.IDLE) return@launch
-      startTalking(jpeg)
-    }
   }
 
   /** 안경을 두 번 톡톡 치거나 화면의 카메라 버튼을 눌렀을 때: 앱이 직접 사진을 찍어 Claude가 바로 반응합니다. */
