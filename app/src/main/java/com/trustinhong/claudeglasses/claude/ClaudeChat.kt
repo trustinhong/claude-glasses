@@ -36,6 +36,8 @@ class ClaudeChat(private val apiKey: String, private val model: ClaudeModel = Cl
     private const val BETA_FALLBACK = "server-side-fallback-2026-07-01"
     private const val MAX_RETRIES = 2
 
+    private const val REFUSAL_TEXT = "죄송해요, 그 질문에는 답하기 어려워요."
+    private const val EMPTY_TEXT = "답을 만들지 못했어요. 다시 한 번 말씀해 주세요."
     private val SYSTEM_PROMPT =
         """
         당신은 사용자가 쓰고 있는 Meta 스마트 안경 속 음성 비서입니다. 사용자는 한국인 수학 선생님입니다.
@@ -69,9 +71,7 @@ class ClaudeChat(private val apiKey: String, private val model: ClaudeModel = Cl
     history.clear()
   }
 
-  /** 질문을 보내고 Claude의 답(읽어줄 문장)을 돌려줍니다. */
-  @Synchronized
-  fun ask(question: String, jpeg: ByteArray?): String {
+  private fun userMessageOf(question: String, jpeg: ByteArray?): JSONObject {
     val content = JSONArray()
     if (jpeg != null) {
       content.put(
@@ -87,12 +87,13 @@ class ClaudeChat(private val apiKey: String, private val model: ClaudeModel = Cl
       )
     }
     content.put(JSONObject().put("type", "text").put("text", question))
-    val userMessage = JSONObject().put("role", "user").put("content", content)
+    return JSONObject().put("role", "user").put("content", content)
+  }
 
+  private fun bodyOf(userMessage: JSONObject, stream: Boolean): JSONObject {
     val messages = JSONArray()
     history.forEach { messages.put(it) }
     messages.put(userMessage)
-
     val body =
         JSONObject()
             .put("model", model.id)
@@ -104,30 +105,187 @@ class ClaudeChat(private val apiKey: String, private val model: ClaudeModel = Cl
             // 이전 대화(사진 포함)를 캐시해서 비용과 시간을 줄입니다.
             .put("cache_control", JSONObject().put("type", "ephemeral"))
     // 안전 필터가 거절하면 서버가 자동으로 다른 모델로 다시 시도합니다 (Opus, Sonnet만 지원).
-    val useFallback = model != ClaudeModel.HAIKU
     if (useFallback) body.put("fallbacks", "default")
+    if (stream) body.put("stream", true)
+    return body
+  }
 
-    val response = postWithRetry(body.toString(), useFallback)
+  private val useFallback: Boolean
+    get() = model != ClaudeModel.HAIKU
+
+  private fun textOf(assistantContent: JSONArray): String =
+      buildString {
+            for (i in 0 until assistantContent.length()) {
+              val block = assistantContent.getJSONObject(i)
+              if (block.optString("type") == "text") {
+                if (isNotEmpty()) append(' ')
+                append(block.optString("text"))
+              }
+            }
+          }
+          .trim()
+
+  /** 질문을 보내고 Claude의 답(읽어줄 문장)을 돌려줍니다. */
+  @Synchronized
+  fun ask(question: String, jpeg: ByteArray?): String {
+    val userMessage = userMessageOf(question, jpeg)
+    val response = postWithRetry(bodyOf(userMessage, stream = false).toString(), useFallback)
 
     if (response.optString("stop_reason") == "refusal") {
-      return "죄송해요, 그 질문에는 답하기 어려워요."
+      return REFUSAL_TEXT
     }
 
     // 받은 내용(사고 과정 블록 포함)을 바꾸지 않고 그대로 기록에 붙입니다.
     val assistantContent = response.getJSONArray("content")
     history += userMessage
     history += JSONObject().put("role", "assistant").put("content", assistantContent)
+    return textOf(assistantContent).ifEmpty { EMPTY_TEXT }
+  }
 
-    val text = buildString {
-      for (i in 0 until assistantContent.length()) {
-        val block = assistantContent.getJSONObject(i)
-        if (block.optString("type") == "text") {
-          if (isNotEmpty()) append(' ')
-          append(block.optString("text"))
+  /**
+   * 답을 받는 대로 문장 단위로 [onSentence]에 넘겨서, 다 받기 전에 말하기 시작할 수 있게 합니다.
+   * 돌려주는 값은 전체 답입니다. 실시간 받기가 안 되면 한 번에 받는 방식으로 다시 시도합니다.
+   */
+  @Synchronized
+  fun askStreaming(question: String, jpeg: ByteArray?, onSentence: (String) -> Unit): String {
+    var emitted = false
+    try {
+      val userMessage = userMessageOf(question, jpeg)
+      val (content, stopReason) =
+          postStream(bodyOf(userMessage, stream = true).toString()) {
+            emitted = true
+            onSentence(it)
+          }
+      if (stopReason == "refusal") {
+        if (!emitted) onSentence(REFUSAL_TEXT)
+        return REFUSAL_TEXT
+      }
+      history += userMessage
+      history += JSONObject().put("role", "assistant").put("content", content)
+      val text = textOf(content)
+      if (text.isEmpty()) {
+        onSentence(EMPTY_TEXT)
+        return EMPTY_TEXT
+      }
+      return text
+    } catch (e: Exception) {
+      if (emitted || e is InterruptedException) throw e
+      // 아직 아무 말도 안 했으면 예전 방식(한 번에 받기)으로 다시 시도합니다.
+      val text = ask(question, jpeg)
+      onSentence(text)
+      return text
+    }
+  }
+
+  /** 실시간(SSE)으로 받아서 내용 블록을 그대로 다시 조립합니다. (내용 블록 목록, 종료 이유)를 돌려줍니다. */
+  private fun postStream(json: String, onSentence: (String) -> Unit): Pair<JSONArray, String> {
+    val conn = URL(ENDPOINT).openConnection() as HttpURLConnection
+    try {
+      conn.requestMethod = "POST"
+      conn.connectTimeout = 15_000
+      conn.readTimeout = 90_000
+      conn.doOutput = true
+      conn.setRequestProperty("content-type", "application/json")
+      conn.setRequestProperty("accept", "text/event-stream")
+      conn.setRequestProperty("x-api-key", apiKey)
+      conn.setRequestProperty("anthropic-version", API_VERSION)
+      if (useFallback) conn.setRequestProperty("anthropic-beta", BETA_FALLBACK)
+      conn.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+
+      val status = conn.responseCode
+      if (status !in 200..299) {
+        val text = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        val message =
+            try {
+              JSONObject(text).getJSONObject("error").optString("message", text)
+            } catch (e: Exception) {
+              text.ifEmpty { "HTTP $status" }
+            }
+        throw ClaudeApiException(status, message)
+      }
+
+      val blocks = java.util.TreeMap<Int, JSONObject>()
+      val pending = StringBuilder() // 아직 문장으로 내보내지 않은 글
+      var stopReason = ""
+      var finished = false
+
+      fun flushSentences(force: Boolean) {
+        while (true) {
+          var cut = -1
+          for (i in pending.indices) {
+            val c = pending[i]
+            val end = c == '.' || c == '?' || c == '!' || c == '\n' || c == '。'
+            val nextOk = i + 1 >= pending.length || pending[i + 1].isWhitespace()
+            // 소수점(3.14)에서 끊지 않도록, 마침표 뒤에 공백이 올 때만 문장 끝으로 봅니다.
+            if (end && i + 1 < pending.length && nextOk && i >= 5) {
+              cut = i + 1
+              break
+            }
+          }
+          if (cut < 0) break
+          val sentence = pending.substring(0, cut).trim()
+          pending.delete(0, cut)
+          if (sentence.isNotEmpty()) onSentence(sentence)
+        }
+        if (force) {
+          val rest = pending.toString().trim()
+          pending.setLength(0)
+          if (rest.isNotEmpty()) onSentence(rest)
         }
       }
+
+      conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+        while (true) {
+          val line = reader.readLine() ?: break
+          if (!line.startsWith("data:")) continue
+          val data = line.substring(5).trim()
+          if (data.isEmpty() || data == "[DONE]") continue
+          val event = JSONObject(data)
+          when (event.optString("type")) {
+            "content_block_start" -> {
+              // 새 블록이 시작되면 앞 블록의 남은 글을 내보냅니다.
+              flushSentences(force = true)
+              blocks[event.getInt("index")] = event.getJSONObject("content_block")
+            }
+            "content_block_delta" -> {
+              val block = blocks[event.getInt("index")] ?: continue
+              val delta = event.getJSONObject("delta")
+              when (delta.optString("type")) {
+                "text_delta" -> {
+                  val t = delta.optString("text")
+                  block.put("text", block.optString("text") + t)
+                  pending.append(t)
+                  flushSentences(force = false)
+                }
+                "thinking_delta" ->
+                    block.put("thinking", block.optString("thinking") + delta.optString("thinking"))
+                "signature_delta" -> block.put("signature", delta.optString("signature"))
+              }
+            }
+            "message_delta" -> {
+              val reason = event.optJSONObject("delta")?.optString("stop_reason").orEmpty()
+              if (reason.isNotEmpty() && reason != "null") stopReason = reason
+            }
+            "message_stop" -> finished = true
+            "error" -> {
+              val err = event.optJSONObject("error")
+              val type = err?.optString("type").orEmpty()
+              throw ClaudeApiException(
+                  if (type == "overloaded_error") 529 else 500,
+                  err?.optString("message") ?: "stream error",
+              )
+            }
+          }
+        }
+      }
+      if (!finished) throw IOException("답을 받다가 연결이 끊겼어요")
+      if (stopReason != "refusal") flushSentences(force = true)
+      val content = JSONArray()
+      blocks.values.forEach { content.put(it) }
+      return content to stopReason
+    } finally {
+      conn.disconnect()
     }
-    return text.trim().ifEmpty { "답을 만들지 못했어요. 다시 한 번 말씀해 주세요." }
   }
 
   private fun postWithRetry(json: String, useFallback: Boolean): JSONObject {

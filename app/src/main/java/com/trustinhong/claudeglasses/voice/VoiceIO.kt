@@ -63,6 +63,8 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
     private const val KEY_VOICE = "tts_voice"
     private const val KEY_RATE = "tts_rate"
     const val SAMSUNG_TTS = "com.samsung.SMT"
+    /** 잠든 블루투스 스피커가 깨어나는 데 걸리는 시간 */
+    private const val WAKE_MS = 1_600L
   }
 
   private val _settings = MutableStateFlow(VoiceSettings(rate = prefs.getFloat(KEY_RATE, 1.0f)))
@@ -360,41 +362,75 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
    * (TTS의 "무음"은 실제 소리를 내보내지 않아서 스피커를 깨우지 못합니다.)
    */
   private suspend fun wakeSpeaker() {
-    if (android.os.SystemClock.elapsedRealtime() - lastOutputAt < 2_000) return
-    try {
-      val sampleRate = 16_000
-      val samples = ShortArray(sampleRate * 3 / 2) { if (it % 2 == 0) 6 else -6 } // 1.5초
-      val track =
-          android.media.AudioTrack.Builder()
-              .setAudioAttributes(
-                  AudioAttributes.Builder()
-                      .setUsage(AudioAttributes.USAGE_MEDIA)
-                      .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                      .build())
-              .setAudioFormat(
-                  android.media.AudioFormat.Builder()
-                      .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
-                      .setSampleRate(sampleRate)
-                      .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
-                      .build())
-              .setTransferMode(android.media.AudioTrack.MODE_STATIC)
-              .setBufferSizeInBytes(samples.size * 2)
-              .build()
-      track.write(samples, 0, samples.size)
-      track.play()
-      try {
-        delay(1_000) // 스피커가 깨어날 시간. 남은 0.5초는 말소리가 시작될 때까지 이어 줍니다.
-      } finally {
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-          try { track.stop() } catch (e: Exception) {}
-          track.release()
-        }, 700)
-      }
-    } catch (e: kotlinx.coroutines.CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      Log.w(TAG, "wakeSpeaker failed", e)
+    // 대화 중에는 holdSpeaker가 스피커를 계속 깨워 두고 있습니다. 깨어날 시간만 채워서 기다립니다.
+    val heldFor = if (holdTrack != null) android.os.SystemClock.elapsedRealtime() - holdStartedAt else -1L
+    if (heldFor >= 0) {
+      if (heldFor < WAKE_MS) delay(WAKE_MS - heldFor)
+      return
     }
+    if (android.os.SystemClock.elapsedRealtime() - lastOutputAt < 2_000) return
+    val track = faintTrack(loop = false) ?: return
+    try {
+      delay(WAKE_MS) // 스피커가 깨어날 시간. 남은 소리는 말소리가 시작될 때까지 이어 줍니다.
+    } finally {
+      android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ releaseTrack(track) }, 900)
+    }
+  }
+
+  private var holdTrack: android.media.AudioTrack? = null
+  private var holdStartedAt = 0L
+
+  /**
+   * 대화하는 동안 귀에 안 들리는 아주 작은 소리를 계속 흘려서 안경 스피커가 잠들지 않게 합니다.
+   * 이렇게 해야 짧은 안내 말("네, 말씀하세요")과 답의 첫 마디가 잘리지 않습니다.
+   */
+  fun holdSpeaker(on: Boolean) {
+    if (on) {
+      if (holdTrack != null) return
+      holdTrack = faintTrack(loop = true)
+      holdStartedAt = android.os.SystemClock.elapsedRealtime()
+    } else {
+      holdTrack?.let { releaseTrack(it) }
+      holdTrack = null
+    }
+  }
+
+  private fun faintTrack(loop: Boolean): android.media.AudioTrack? =
+      try {
+        val sampleRate = 16_000
+        val samples = ShortArray(sampleRate * 5 / 2) { if (it % 2 == 0) 6 else -6 } // 2.5초
+        val track =
+            android.media.AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build())
+                .setAudioFormat(
+                    android.media.AudioFormat.Builder()
+                        .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                        .build())
+                .setTransferMode(android.media.AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(samples.size * 2)
+                .build()
+        track.write(samples, 0, samples.size)
+        if (loop) track.setLoopPoints(0, samples.size, -1)
+        track.play()
+        track
+      } catch (e: Exception) {
+        Log.w(TAG, "faintTrack failed", e)
+        null
+      }
+
+  private fun releaseTrack(track: android.media.AudioTrack) {
+    try {
+      track.stop()
+    } catch (e: Exception) {}
+    try {
+      track.release()
+    } catch (e: Exception) {}
   }
 
   fun stopSpeaking() {
@@ -406,6 +442,7 @@ class VoiceIO(context: Context, private val prefs: SharedPreferences) {
     recognizer = null
     tts?.shutdown()
     tts = null
+    holdSpeaker(false)
     releaseGlassesMic()
   }
 }

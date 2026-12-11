@@ -403,6 +403,7 @@ class Assistant(private val app: Application) {
     talkJob = null
     voice.cancelListening()
     voice.stopSpeaking()
+    voice.holdSpeaker(false)
     _ui.update { it.copy(phase = Phase.IDLE, partial = "") }
     if (wasActive) tone(ToneGenerator.TONE_PROP_NACK, 200) // "뚝" 멈췄다는 소리
   }
@@ -436,6 +437,7 @@ class Assistant(private val app: Application) {
       return
     }
     _ui.update { it.copy(phase = Phase.THINKING, partial = "") }
+    voice.holdSpeaker(true)
     scope.launch { voice.speak("클로드에게 사진") }
     val job =
         scope.launch {
@@ -459,11 +461,13 @@ class Assistant(private val app: Application) {
           _ui.update { it.copy(phase = Phase.IDLE) }
           if (jpeg != null) {
             startTalking(jpeg)
+            if (talkJob?.isActive != true) voice.holdSpeaker(false)
           } else {
             notice("안경 사진 실패: ${error ?: "사진을 받지 못했어요"}")
             _ui.update { it.copy(phase = Phase.SPEAKING) }
             voice.speak("안경 카메라를 켜지 못했어요.")
             _ui.update { it.copy(phase = Phase.IDLE) }
+            voice.holdSpeaker(false)
           }
         }
     cameraJob = job
@@ -475,6 +479,7 @@ class Assistant(private val app: Application) {
       notice("이 폰에서 음성 인식을 쓸 수 없어요. 'Google' 앱이 설치돼 있는지 확인해 주세요.")
       return
     }
+    voice.holdSpeaker(true)
     talkJob =
         scope.launch {
           try {
@@ -486,6 +491,7 @@ class Assistant(private val app: Application) {
             notice("오류: ${e.message}")
           } finally {
             stopTicking()
+            voice.holdSpeaker(false)
             _ui.update { it.copy(phase = Phase.IDLE, partial = "") }
           }
         }
@@ -608,29 +614,49 @@ class Assistant(private val app: Application) {
                     ))
       }
 
-      val answer =
-          try {
-            withContext(Dispatchers.IO) {
-              // 음성 인식이 헷갈린 다른 후보도 같이 보내면 Claude가 문맥으로 맞는 걸 고릅니다.
-              val alts = (heard as? Heard.Text)?.alternatives.orEmpty()
-              val q = if (alts.isEmpty()) question else "$question\n(음성 인식 다른 후보: ${alts.joinToString(" / ")})"
-              currentChat.ask(q, photo)
+      // 답을 받는 대로 문장씩 바로 읽어 줍니다 (다 받을 때까지 기다리지 않아요).
+      val sentences = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+      val speaking =
+          scope.launch {
+            var first = true
+            for (sentence in sentences) {
+              if (first) {
+                first = false
+                stopTicking()
+                _ui.update { it.copy(phase = Phase.SPEAKING) }
+              }
+              voice.speak(sentence)
             }
-          } catch (e: CancellationException) {
-            throw e
-          } catch (e: Exception) {
-            stopTicking()
-            Log.e(TAG, "Claude request failed", e)
-            val msg = friendlyError(e)
-            _ui.update { it.copy(messages = it.messages + ChatItem(false, "⚠️ $msg")) }
-            _ui.update { it.copy(phase = Phase.SPEAKING) }
-            voice.speak(msg)
-            return
           }
-
-      stopTicking()
-      _ui.update { it.copy(messages = it.messages + ChatItem(false, answer), phase = Phase.SPEAKING) }
-      voice.speak(answer)
+      try {
+        val answer =
+            try {
+              withContext(Dispatchers.IO) {
+                // 음성 인식이 헷갈린 다른 후보도 같이 보내면 Claude가 문맥으로 맞는 걸 고릅니다.
+                val alts = (heard as? Heard.Text)?.alternatives.orEmpty()
+                val q = if (alts.isEmpty()) question else "$question\n(음성 인식 다른 후보: ${alts.joinToString(" / ")})"
+                currentChat.askStreaming(q, photo) { sentences.trySend(it) }
+              }
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              stopTicking()
+              Log.e(TAG, "Claude request failed", e)
+              val msg = friendlyError(e)
+              _ui.update { it.copy(messages = it.messages + ChatItem(false, "⚠️ $msg")) }
+              sentences.trySend(msg)
+              sentences.close()
+              speaking.join()
+              return
+            }
+        sentences.close()
+        _ui.update { it.copy(messages = it.messages + ChatItem(false, answer)) }
+        speaking.join()
+        stopTicking()
+      } finally {
+        sentences.close()
+        if (!speaking.isCompleted) speaking.cancel()
+      }
 
       if (typed != null || !_ui.value.continuous) return
     }
