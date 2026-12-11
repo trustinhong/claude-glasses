@@ -461,10 +461,10 @@ private fun GlassesCard(
         Spacer(Modifier.width(8.dp))
         Text(
             when (registration) {
-              RegistrationState.REGISTERED -> "① 메타 AI 앱에 등록됨"
+              RegistrationState.REGISTERED -> "① 메타에 등록됨"
               RegistrationState.REGISTERING -> "Meta AI 앱에서 연결 중…"
               RegistrationState.UNREGISTERING -> "연결 해제 중…"
-              else -> if (sdkReady) "① 메타 AI 앱에 등록 안 됨" else "권한 확인 중…"
+              else -> if (sdkReady) "① 메타에 등록 안 됨" else "권한 확인 중…"
             },
             fontWeight = FontWeight.Bold,
         )
@@ -492,10 +492,10 @@ private fun GlassesCard(
           Spacer(Modifier.width(8.dp))
           Text(
               when {
-                live -> "② Claude 앱 ↔ 안경: 연결됨"
-                trying -> "② Claude 앱 ↔ 안경: 연결하는 중…"
-                !glassesMode -> "② Claude 앱 ↔ 안경: 꺼 둠 (메타 AI만 사용 중)"
-                else -> "② Claude 앱 ↔ 안경: 연결 안 됨"
+                live -> "② 클로드 ↔ 안경: 연결됨"
+                trying -> "② 클로드 ↔ 안경: 연결하는 중…"
+                !glassesMode -> "② 클로드 ↔ 안경: 꺼 둠 (메타만 사용 중)"
+                else -> "② 클로드 ↔ 안경: 연결 안 됨"
               },
               fontWeight = FontWeight.Bold,
           )

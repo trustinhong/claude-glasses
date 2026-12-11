@@ -146,6 +146,34 @@ class Assistant(private val app: Application) {
   }
 
   private var linkJob: Job? = null
+  private var announcedLive: Boolean? = null
+  private var lostJob: Job? = null
+
+  /**
+   * 클로드와 안경의 연결 상태가 바뀌면 안경에서 말로 알려 줍니다.
+   * 대화할 때마다 연결이 잠깐 끊겼다 다시 붙기 때문에, 20초 넘게 끊겨 있을 때만 "끊겼어요"라고 말합니다.
+   */
+  private fun announceLink(live: Boolean) {
+    if (live) {
+      lostJob?.cancel()
+      lostJob = null
+      if (announcedLive != true) {
+        announcedLive = true
+        scope.launch { if (_ui.value.phase == Phase.IDLE) voice.speak("클로드 준비됐어요.") }
+      }
+    } else if (announcedLive == true && lostJob == null) {
+      lostJob =
+          scope.launch {
+            kotlinx.coroutines.delay(20_000)
+            lostJob = null
+            if (!camera.isButtonLinkAlive() && _ui.value.phase == Phase.IDLE) {
+              announcedLive = false
+              voice.speak(
+                  if (_ui.value.glassesMode) "클로드 연결이 끊겼어요." else "클로드를 껐어요. 이제 메타만 들어요.")
+            }
+          }
+    }
+  }
 
   /**
    * 안경 모드가 켜져 있으면 안경과의 연결을 계속 유지해서, 안경 사진 버튼을 누르면 바로 알 수 있게 합니다.
@@ -222,7 +250,12 @@ class Assistant(private val app: Application) {
               refreshButtonLink()
             }
           }
-          scope.launch { camera.linkStatus.collect { st -> _ui.update { it.copy(buttonLink = st) } } }
+          scope.launch {
+            camera.linkStatus.collect { st ->
+              _ui.update { it.copy(buttonLink = st) }
+              announceLink(st.startsWith("켜짐"))
+            }
+          }
         }
         .onFailure { e, _ -> notice("Meta 안경 도구를 시작하지 못했어요: ${e.description}") }
   }
