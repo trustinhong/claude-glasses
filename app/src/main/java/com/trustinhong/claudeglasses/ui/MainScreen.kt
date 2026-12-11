@@ -502,7 +502,7 @@ private fun GlassesCard(
         }
         Text(
             when {
-              live -> "안경 사진 버튼을 누르거나 옆면을 톡 치면 Claude가 반응해요. \"헤이 메타\"는 메타 AI가 받아요."
+              live -> "옆면 두 번 톡톡: 클로드에게 사진 · 옆면 쓸기: 클로드와 대화\n사진 버튼과 \"헤이 메타\"는 메타가 받아요."
               trying -> "안경을 쓰고 잠시 기다려 주세요."
               !glassesMode -> "아래 '안경 모드'를 켜면 Claude가 안경 버튼을 받아요."
               else -> "안경을 쓰고 있는지, 메타 AI 앱에 안경이 연결돼 있는지 확인해 주세요. ($buttonLink)"
@@ -527,7 +527,7 @@ private fun GlassesCard(
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
           Text("안경 모드")
-          Text("안경 옆면을 톡 치면 Claude가 들어요. 화면이 꺼져도 동작해요", fontSize = 12.sp, color = Color.Gray)
+          Text("클로드가 안경 조작을 받아요. 화면이 꺼져도 동작해요", fontSize = 12.sp, color = Color.Gray)
         }
         Switch(checked = glassesMode, onCheckedChange = onGlassesModeToggle)
       }
@@ -552,7 +552,7 @@ private fun Conversation(messages: List<ChatItem>, partial: String, modifier: Mo
   if (count == 0) {
     Box(modifier, contentAlignment = Alignment.Center) {
       Text(
-          "안경 옆면을 톡 치거나\n아래 마이크 버튼을 누르고 말해 보세요.\n\n예) \"오늘 저녁 메뉴 추천해 줘\"\n예) \"이거 뭐야?\"\n\n안경 버튼으로 사진을 찍으면\nClaude가 바로 읽어 줘요.",
+          "안경 옆면을 쓸거나\n아래 마이크 버튼을 누르고 말해 보세요.\n\n예) \"오늘 저녁 메뉴 추천해 줘\"\n예) \"이거 뭐야?\"\n\n안경 옆면을 두 번 톡톡 치면\n클로드가 사진을 보고 답해요.",
           color = Color.Gray,
           fontSize = 15.sp,
       )

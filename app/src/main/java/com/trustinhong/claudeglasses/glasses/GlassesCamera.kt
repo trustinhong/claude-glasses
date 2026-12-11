@@ -67,8 +67,8 @@ class GlassesCamera {
   /** true면 카메라를 꺼도 안경과의 연결은 유지해서 사진 버튼 누름을 계속 받습니다. */
   @Volatile var keepLink = false
 
-  /** 안경의 사진 버튼을 짧게 눌렀을 때 불립니다. */
-  @Volatile var onCapturePress: (() -> Unit)? = null
+  /** 안경 조작이 들어오면 불립니다: "capture_short", "capture_hold", "touch_double", "touch_swipe" */
+  @Volatile var onInput: ((String) -> Unit)? = null
 
   /** 점검 화면에 보여 줄 버튼 연결 상태 */
   private val _linkStatus = MutableStateFlow("꺼짐")
@@ -139,7 +139,7 @@ class GlassesCamera {
     } catch (e: Exception) {}
     var error: String? = null
     val inputs: Inputs? =
-        s.addInputs(InputsConfiguration(setOf(InputSource.CAPTURE_BUTTON), false))
+        s.addInputs(InputsConfiguration(setOf(InputSource.CAPTURE_BUTTON, InputSource.CAPTOUCH), false))
             .onFailure { e, _ -> error = "버튼 연결 실패: ${e.description}" }
             .getOrNull()
     if (inputs == null) {
@@ -154,7 +154,7 @@ class GlassesCamera {
             inputs.state.collect {
               _linkStatus.value =
                   when (it) {
-                    InputsState.ACTIVE -> "켜짐 (사진 버튼을 누르면 Claude가 반응해요)"
+                    InputsState.ACTIVE -> "켜짐"
                     InputsState.ACTIVATING -> "버튼 준비 중"
                     else -> "꺼짐 ($it)"
                   }
@@ -178,9 +178,20 @@ class GlassesCamera {
           }
           inputs.events.collect { event ->
             Log.i(TAG, "input event $event")
-            if (event is InputEvent.Capture && event.pressType == CapturePressType.SHORT_PRESS) {
-              onCapturePress?.invoke()
-            }
+            val kind =
+                when (event) {
+                  is InputEvent.Capture ->
+                      when (event.pressType) {
+                        CapturePressType.SHORT_PRESS -> "capture_short"
+                        CapturePressType.HOLD -> "capture_hold"
+                        else -> null
+                      }
+                  is InputEvent.Select ->
+                      if (event.source == InputSource.CAPTOUCH) "touch_double" else null
+                  is InputEvent.Nav -> if (event.source == InputSource.CAPTOUCH) "touch_swipe" else null
+                  else -> null
+                }
+            if (kind != null) onInput?.invoke(kind)
           }
         }
     return null

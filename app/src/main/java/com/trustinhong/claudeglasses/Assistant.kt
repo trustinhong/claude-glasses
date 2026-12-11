@@ -145,6 +145,31 @@ class Assistant(private val app: Application) {
     refreshButtonLink()
   }
 
+  private var lastSwipe = 0L
+
+  /**
+   * 안경 조작 → 동작 (대표님이 정한 규칙)
+   * - 사진 버튼 한 번: 메타가 사진을 찍음. "사진"이라고 알려 줌
+   * - 사진 버튼 길게: 메타가 동영상을 찍음. "동영상"이라고 알려 줌
+   * - 옆면 두 번 톡톡: 클로드에게 사진 보내기
+   * - 옆면 쓸기: 클로드와 대화하기
+   */
+  private fun onGlassesInput(kind: String) {
+    when (kind) {
+      "capture_short" -> if (_ui.value.phase == Phase.IDLE) scope.launch { voice.speak("사진") }
+      "capture_hold" -> if (_ui.value.phase == Phase.IDLE) scope.launch { voice.speak("동영상") }
+      "touch_double" -> onPhotoShortcut()
+      "touch_swipe" -> {
+        // 한 번 쓸 때 신호가 여러 개 올 수 있어서 1.5초 안의 반복은 무시합니다.
+        val now = System.currentTimeMillis()
+        if (now - lastSwipe > 1500) {
+          lastSwipe = now
+          onTalkButton()
+        }
+      }
+    }
+  }
+
   private var linkJob: Job? = null
   private var announcedLive: Boolean? = null
   private var lostJob: Job? = null
@@ -192,7 +217,7 @@ class Assistant(private val app: Application) {
       return
     }
     if (linkJob?.isActive == true) return
-    camera.onCapturePress = { onPhotoShortcut() }
+    camera.onInput = { kind -> onGlassesInput(kind) }
     linkJob =
         scope.launch {
           var wait = 3_000L
@@ -394,7 +419,8 @@ class Assistant(private val app: Application) {
 
   /** 안경 버튼으로 찍은 사진이 휴대폰에 들어왔을 때: 채팅창에 올리고 Claude가 바로 읽어 줍니다. */
   fun onGlassesPhotoArrived() {
-    if (_ui.value.phase != Phase.IDLE) return // 대화 중이면 다음 질문 때 같이 보냅니다.
+    // 사진 버튼으로 찍은 사진은 이제 메타 것으로만 둡니다 (클로드에게는 옆면 두 번 톡톡으로 보냅니다).
+    if (true) return
     scope.launch {
       val jpeg = withContext(Dispatchers.IO) { RecentPhoto.take(app, maxAgeSec = 120) } ?: return@launch
       if (_ui.value.phase != Phase.IDLE) return@launch
@@ -410,7 +436,7 @@ class Assistant(private val app: Application) {
       return
     }
     _ui.update { it.copy(phase = Phase.THINKING, partial = "") }
-    tone(ToneGenerator.TONE_PROP_ACK, 150)
+    scope.launch { voice.speak("클로드에게 사진") }
     val job =
         scope.launch {
           var jpeg: ByteArray? = null
@@ -522,7 +548,7 @@ class Assistant(private val app: Application) {
       startTicking()
       // 안경 마이크(블루투스 통화 연결)를 쓰는 동안 카메라를 켜면 안경이 카메라를 끊어 버려서,
       // 다 들은 다음에 카메라를 켭니다. 먼저 방금 안경으로 직접 찍은 사진이 있으면 그걸 씁니다.
-      val recent = preset ?: if (typed != null) null else withContext(Dispatchers.IO) { RecentPhoto.take(app) }
+      val recent = preset
       // 스위치가 켜져 있거나, "이거 뭐야"처럼 눈앞의 것을 묻는 말이면 카메라를 씁니다.
       val wantsCamera =
           typed == null && (_ui.value.cameraOn ||
