@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 /** 앱 업데이트 화면에 보여 줄 상태 */
 data class UpdateState(
@@ -99,7 +98,7 @@ class Updater(private val context: Context) {
       when {
         e is HttpError && (e.code == 404 || e.code == 401 || e.code == 403) ->
             if (_state.value.hasToken) "GitHub 토큰이 맞지 않아요. 다시 넣어 주세요."
-            else "업데이트를 확인하려면 GitHub 토큰이 필요해요."
+            else "업데이트 서버가 잠깐 막혔어요. 조금 뒤에 다시 눌러 주세요."
         e is NeedsPermission -> "'이 출처 허용'을 켜고 돌아와서 업데이트를 다시 눌러 주세요."
         e is java.io.IOException -> "인터넷 연결을 확인해 주세요."
         else -> "업데이트 실패: ${e.message}"
@@ -118,24 +117,27 @@ class Updater(private val context: Context) {
         if (auth && !token.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $token")
       }
 
+  /** 주소를 열고, 다른 주소로 넘겨 주면 따라갑니다 (넘겨받은 주소에는 토큰을 보내지 않습니다). */
+  private fun openFollowing(url: String, accept: String): HttpURLConnection {
+    var conn = open(url, accept, auth = url.startsWith("https://api.github.com/"))
+    var hops = 0
+    while (conn.responseCode in 300..399 && hops < 5) {
+      val next = conn.getHeaderField("Location") ?: break
+      conn.disconnect()
+      conn = open(next, accept, auth = false)
+      hops++
+    }
+    return conn
+  }
+
   private fun fetchLatest(): Long {
-    val conn = open(API_RELEASE, "application/vnd.github+json", auth = true)
+    // GitHub API는 시간당 횟수 제한이 있어서, 제한이 없는 파일 주소에서 버전 번호를 읽습니다.
+    val conn = openFollowing(VERSION_URL, "text/plain")
     try {
       if (conn.responseCode != 200) throw HttpError(conn.responseCode)
-      val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-      val text = json.optString("name") + " " + json.optString("body")
-      val build =
-          Regex("""(?:빌드\s*#?|versionCode=)(\d+)""").find(text)?.groupValues?.get(1)?.toLong()
-              ?: throw IllegalStateException("버전 정보를 찾지 못했어요")
-      val assets = json.optJSONArray("assets")
-      assetApiUrl = null
-      if (assets != null) {
-        for (i in 0 until assets.length()) {
-          val a = assets.getJSONObject(i)
-          if (a.optString("name").endsWith(".apk")) assetApiUrl = a.optString("url")
-        }
-      }
-      return build
+      val text = conn.inputStream.bufferedReader().use { it.readText() }.trim()
+      assetApiUrl = APK_URL
+      return text.toLongOrNull() ?: throw IllegalStateException("버전 정보를 찾지 못했어요")
     } finally {
       conn.disconnect()
     }
@@ -168,15 +170,7 @@ class Updater(private val context: Context) {
   }
 
   private fun download(apiUrl: String, file: File) {
-    // GitHub는 실제 파일 주소로 한 번 넘겨 줍니다. 넘겨받은 주소에는 토큰을 보내지 않습니다.
-    var conn = open(apiUrl, "application/octet-stream", auth = true)
-    var hops = 0
-    while (conn.responseCode in 300..399 && hops < 5) {
-      val next = conn.getHeaderField("Location") ?: break
-      conn.disconnect()
-      conn = open(next, "application/octet-stream", auth = false)
-      hops++
-    }
+    val conn = openFollowing(apiUrl, "application/octet-stream")
     try {
       if (conn.responseCode != 200) throw HttpError(conn.responseCode)
       val total = conn.contentLengthLong
@@ -226,7 +220,9 @@ class Updater(private val context: Context) {
   companion object {
     private const val TAG = "Updater"
     private const val KEY_TOKEN = "github_token"
-    private const val API_RELEASE =
-        "https://api.github.com/repos/trustinhong/claude-glasses/releases/tags/latest"
+    private const val VERSION_URL =
+        "https://github.com/trustinhong/claude-glasses/releases/download/latest/version.txt"
+    private const val APK_URL =
+        "https://github.com/trustinhong/claude-glasses/releases/download/latest/ClaudeGlasses.apk"
   }
 }

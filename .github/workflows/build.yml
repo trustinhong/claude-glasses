@@ -32,6 +32,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest ClaudeGlasses.apk \
+          echo "${{ github.run_number }}" > version.txt
+          gh release create latest ClaudeGlasses.apk version.txt \
             --title "최신 버전 (빌드 #${{ github.run_number }})" \
             --notes "폰에서 ClaudeGlasses.apk를 눌러 내려받아 설치하세요."
