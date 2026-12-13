@@ -67,7 +67,17 @@ data class UiState(
     val cameraTesting: Boolean = false,
     /** 안경 사진 버튼 연결 상태 (설정 화면에 표시) */
     val buttonLink: String = "꺼짐",
+    /** 방금 올라온 사진이 "어떻게 할까요?" 답을 기다리는 중 (사진 버튼을 보여 줍니다) */
+    val photoPending: Boolean = false,
 )
+
+/** 사진 아래에 뜨는 버튼. 누르면 정해 둔 부탁을 사진과 함께 클로드에게 보냅니다. */
+enum class PhotoAction(val label: String, val prompt: String) {
+  SOLVE("문제 풀기", "이 사진에 있는 문제를 풀어 주세요. 답을 먼저 말하고, 핵심 풀이를 서너 문장으로 말해 주세요."),
+  READ("읽어 주기", "이 사진에 적힌 글을 있는 그대로 읽어 주세요. 설명은 덧붙이지 마세요."),
+  TRANSLATE("번역", "이 사진에 적힌 글을 한국어로 번역해 주세요. 이미 한국어면 영어로 옮겨 주세요."),
+  DESCRIBE("설명", "이 사진에 무엇이 보이는지, 어떤 장면인지 두세 문장으로 설명해 주세요."),
+}
 
 /**
  * 앱의 두뇌: 듣기 → Claude에게 묻기 → 읽어 주기.
@@ -81,18 +91,8 @@ class Assistant(private val app: Application) {
     private const val KEY_CONTINUOUS = "continuous"
     private const val KEY_MODEL = "model"
     private const val KEY_GLASSES_MODE = "glasses_mode"
-    private val PHOTO_PROMPT =
-        """
-        방금 안경으로 찍은 사진이에요. 따로 질문은 없으니, 사진에 맞는 가장 쓸모 있는 반응을 알아서 해 주세요.
-        - 수학 문제나 시험 문제가 보이면: 바로 풀어 주세요. 답을 먼저 말하고, 핵심 풀이를 서너 문장으로 말해 주세요.
-        - 간판, 팻말, 표지판, 안내문이 보이면: 뭐라고 쓰여 있는지와 그게 어떤 곳이나 무슨 뜻인지 알려 주세요. 어디인지 짐작되면 말해 주세요.
-        - 외국어가 보이면: 한국어로 옮겨 주세요.
-        - 글, 문서, 화면이 보이면: 핵심 내용을 요약해 주세요.
-        - 물건, 음식, 식물, 동물, 건물이 보이면: 무엇인지와 알아 두면 좋은 점 한 가지를 말해 주세요.
-        - 그 밖에는: 보이는 장면을 두세 문장으로 설명해 주세요.
-        "사진에는" 같은 말은 빼고 바로 본론부터 말해 주세요.
-        """
-            .trimIndent()
+    /** 올라온 사진은 이 시간 동안만 다음 질문에 붙습니다. */
+    private const val PHOTO_KEEP_MS = 5 * 60_000L
     private val VISUAL_WORDS =
         listOf("이거", "이게", "저거", "저게", "이건", "저건", "이것", "저것", "여기", "보여", "보이는", "봐 봐", "봐봐", "좀 봐", "읽어", "사진", "화면", "문제 풀", "이 문제", "무슨 글", "뭐라고 써", "뭐라고 적")
     private val STOP_WORDS = setOf("그만", "끝", "종료", "그만해", "끝내", "대화 끝", "됐어")
@@ -108,6 +108,49 @@ class Assistant(private val app: Application) {
   private var talkJob: Job? = null
   private var cameraJob: Job? = null
   private var tickJob: Job? = null
+  private var pendingPhoto: ByteArray? = null
+  private var pendingPhotoAt = 0L
+  private var pendingExpiry: Job? = null
+
+  /** 방금 찍은 사진을 채팅창에 올리고, 무엇을 할지 답을 기다립니다. */
+  private fun holdPhoto(jpeg: ByteArray) {
+    pendingPhoto = jpeg
+    pendingPhotoAt = System.currentTimeMillis()
+    _ui.update {
+      it.copy(
+          messages = it.messages + ChatItem(true, "안경으로 찍은 사진", true, jpeg),
+          photoPending = true,
+      )
+    }
+    pendingExpiry?.cancel()
+    pendingExpiry =
+        scope.launch {
+          kotlinx.coroutines.delay(PHOTO_KEEP_MS)
+          dropPhoto()
+        }
+  }
+
+  private fun dropPhoto() {
+    pendingExpiry?.cancel()
+    pendingExpiry = null
+    pendingPhoto = null
+    _ui.update { it.copy(photoPending = false) }
+  }
+
+  /** 기다리던 사진을 꺼내 씁니다 (한 번만). 너무 오래된 사진은 버립니다. */
+  private fun takePhoto(): ByteArray? {
+    val photo = pendingPhoto
+    val fresh = System.currentTimeMillis() - pendingPhotoAt < PHOTO_KEEP_MS
+    dropPhoto()
+    return if (fresh) photo else null
+  }
+
+  /** 사진 아래 버튼을 눌렀을 때. */
+  fun onPhotoAction(action: PhotoAction) {
+    if (pendingPhoto == null) return
+    if (_ui.value.phase != Phase.IDLE) stopTalking()
+    startTalking(typed = action.prompt, label = action.label)
+  }
 
   private val _ui =
       MutableStateFlow(
@@ -377,6 +420,7 @@ class Assistant(private val app: Application) {
   fun newConversation() {
     stopTalking()
     chat?.reset()
+    dropPhoto()
     _ui.update { it.copy(messages = emptyList(), partial = "") }
   }
 
@@ -420,7 +464,7 @@ class Assistant(private val app: Application) {
     return ClaudeChat(key, _ui.value.model).also { chat = it }
   }
 
-  /** 안경을 두 번 톡톡 치거나 화면의 카메라 버튼을 눌렀을 때: 앱이 직접 사진을 찍어 Claude가 바로 반응합니다. */
+  /** 안경을 두 번 톡톡 치거나 화면의 카메라 버튼을 눌렀을 때: 앱이 직접 사진을 찍고, 무엇을 할지 물어봅니다. */
   fun onPhotoShortcut() {
     if (_ui.value.phase != Phase.IDLE) return
     if (_ui.value.registration != RegistrationState.REGISTERED) {
@@ -451,7 +495,8 @@ class Assistant(private val app: Application) {
           cameraJob = null
           _ui.update { it.copy(phase = Phase.IDLE) }
           if (jpeg != null) {
-            startTalking(jpeg)
+            holdPhoto(jpeg)
+            startTalking(askPhoto = true)
             if (talkJob?.isActive != true) voice.holdSpeaker(false)
           } else {
             notice("안경 사진 실패: ${error ?: "사진을 받지 못했어요"}")
@@ -464,7 +509,7 @@ class Assistant(private val app: Application) {
     cameraJob = job
   }
 
-  private fun startTalking(initialPhoto: ByteArray? = null, typed: String? = null) {
+  private fun startTalking(typed: String? = null, label: String? = null, askPhoto: Boolean = false) {
     val currentChat = ensureChat() ?: return
     if (!voice.isRecognitionAvailable()) {
       notice("이 폰에서 음성 인식을 쓸 수 없어요. 'Google' 앱이 설치돼 있는지 확인해 주세요.")
@@ -474,7 +519,7 @@ class Assistant(private val app: Application) {
     talkJob =
         scope.launch {
           try {
-            conversationLoop(currentChat, initialPhoto, typed)
+            conversationLoop(currentChat, typed, label, askPhoto)
           } catch (e: CancellationException) {
             throw e
           } catch (e: Exception) {
@@ -490,23 +535,21 @@ class Assistant(private val app: Application) {
 
   private suspend fun conversationLoop(
       currentChat: ClaudeChat,
-      initialPhoto: ByteArray? = null,
       typed: String? = null,
+      label: String? = null,
+      askPhoto: Boolean = false,
   ) {
     var firstRound = true
     while (true) {
-      // 방금 찍은 사진으로 시작한 대화면, 첫 번째는 듣지 않고 바로 사진을 읽어 줍니다.
-      val preset = if (firstRound) initialPhoto else null
       // 처음 불렀을 때는 말로 대답해서, 안경 터치가 Claude에게 닿았다는 걸 확실히 알려 줍니다.
-      if (firstRound && preset == null && typed == null) {
+      // 사진을 막 찍었을 때는 설명하지 않고 무엇을 할지 물어봅니다.
+      if (firstRound && typed == null) {
         _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
-        voice.speak("네, 말씀하세요.")
+        voice.speak(if (askPhoto) "어떻게 할까요?" else "네, 말씀하세요.")
       }
       val heard: Heard =
           if (typed != null) {
             Heard.Text(typed) // 화면에서 글로 입력한 질문
-          } else if (preset != null) {
-            Heard.Text(PHOTO_PROMPT)
           } else {
             _ui.update { it.copy(phase = Phase.LISTENING, partial = "") }
             voice
@@ -522,7 +565,8 @@ class Assistant(private val app: Application) {
             is Heard.Text -> heard.text.trim()
             Heard.Silence -> {
               _ui.update { it.copy(phase = Phase.SPEAKING, partial = "") }
-              if (firstRound) voice.speak("잘 못 들었어요. 다시 톡 치고 말씀해 주세요.")
+              if (firstRound && askPhoto) voice.speak("사진은 남겨 둘게요. 필요하면 다시 불러 주세요.")
+              else if (firstRound) voice.speak("잘 못 들었어요. 다시 톡 치고 말씀해 주세요.")
               else tone(ToneGenerator.TONE_PROP_NACK, 200)
               return
             }
@@ -545,10 +589,10 @@ class Assistant(private val app: Application) {
       startTicking()
       // 안경 마이크(블루투스 통화 연결)를 쓰는 동안 카메라를 켜면 안경이 카메라를 끊어 버려서,
       // 다 들은 다음에 카메라를 켭니다. 먼저 방금 안경으로 직접 찍은 사진이 있으면 그걸 씁니다.
-      val recent = preset
+      val recent = takePhoto()
       // 스위치가 켜져 있거나, "이거 뭐야"처럼 눈앞의 것을 묻는 말이면 카메라를 씁니다.
       val wantsCamera =
-          typed == null && (_ui.value.cameraOn ||
+          recent == null && typed == null && (_ui.value.cameraOn ||
               (_ui.value.registration == RegistrationState.REGISTERED &&
                   VISUAL_WORDS.any { question.contains(it) }))
       val cameraWarmup =
@@ -599,9 +643,10 @@ class Assistant(private val app: Application) {
                 it.messages +
                     ChatItem(
                         true,
-                        if (preset != null) "안경으로 찍은 사진" else question,
+                        label ?: question,
                         photo != null,
-                        photo,
+                        // 이미 채팅창에 올라온 사진은 또 보여 주지 않습니다.
+                        if (recent != null) null else photo,
                     ))
       }
 

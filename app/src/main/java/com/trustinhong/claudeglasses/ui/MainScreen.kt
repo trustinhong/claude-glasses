@@ -2,6 +2,8 @@ package com.trustinhong.claudeglasses.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +73,7 @@ import com.trustinhong.claudeglasses.update.Updater
 import kotlin.math.roundToInt
 import com.trustinhong.claudeglasses.claude.ClaudeModel
 import com.trustinhong.claudeglasses.Phase
+import com.trustinhong.claudeglasses.PhotoAction
 import kotlinx.coroutines.delay
 
 private val Clay = Color(0xFFD97757)
@@ -208,6 +211,27 @@ fun MainScreen(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
+          }
+          if (ui.photoPending) {
+            Text(
+                "이 사진으로 뭘 할까요? (말이나 글로 물어봐도 돼요)",
+                fontSize = 13.sp,
+                color = Color.Gray,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            )
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              PhotoAction.entries.forEach { action ->
+                OutlinedButton(
+                    onClick = { viewModel.onPhotoAction(action) },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                  Text(action.label, color = Clay, fontSize = 15.sp)
+                }
+              }
+            }
           }
           Spacer(Modifier.height(6.dp))
           var typed by rememberSaveable { mutableStateOf("") }
