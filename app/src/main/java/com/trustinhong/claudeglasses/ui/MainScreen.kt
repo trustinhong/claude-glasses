@@ -33,7 +33,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LargeFloatingActionButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -95,10 +96,13 @@ fun MainScreen(
     Box(Modifier.fillMaxSize().background(Paper).safeDrawingPadding()) {
       Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-          Text("Claude 안경", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ink)
+          Text("Claude 안경", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Ink)
           Spacer(Modifier.width(8.dp))
-          Text(ui.model.label, fontSize = 13.sp, color = Color.Gray)
+          Text(ui.model.label, fontSize = 12.sp, color = Color.Gray)
           Spacer(Modifier.weight(1f))
+          if (!showSettings && ui.messages.isNotEmpty()) {
+            TextButton(onClick = viewModel::newConversation) { Text("새 대화", color = Color.Gray) }
+          }
           TextButton(onClick = { showSettings = !showSettings }) {
             Text(if (showSettings) "닫기" else "설정")
           }
@@ -181,74 +185,60 @@ fun MainScreen(
             ApiKeyCard(hasKey = false, onSave = viewModel::saveApiKey)
             Spacer(Modifier.height(8.dp))
           }
-          GlassesCard(
+          StatusLine(
               registration = ui.registration,
               buttonLink = ui.buttonLink,
               sdkReady = ui.sdkReady,
-              cameraOn = ui.cameraOn,
-              cameraBusy = ui.cameraBusy,
-              continuous = ui.continuous,
               glassesMode = ui.glassesMode,
               onConnect = onConnectGlasses,
-              onDisconnect = onDisconnectGlasses,
-              onCameraToggle = onCameraToggle,
-              onContinuousToggle = viewModel::setContinuous,
-              onGlassesModeToggle = onGlassesModeToggle,
-              showDisconnect = false,
           )
           Spacer(Modifier.height(8.dp))
           Conversation(ui.messages, ui.partial, Modifier.weight(1f).fillMaxWidth())
-        }
 
-        Spacer(Modifier.height(8.dp))
-
-        if (!showSettings && ui.hasApiKey) {
+          // 아래 한 줄: 카메라 · 글 입력 · 마이크(또는 보내기)
+          if (ui.phase != Phase.IDLE) {
+            Text(
+                when (ui.phase) {
+                  Phase.LISTENING -> if (ui.usingGlassesMic) "듣는 중… (안경 마이크)" else "듣는 중…"
+                  Phase.THINKING -> "생각 중…"
+                  else -> "말하는 중… (버튼을 누르면 멈춰요)"
+                },
+                fontSize = 13.sp,
+                color = Clay,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+          }
+          Spacer(Modifier.height(6.dp))
           var typed by rememberSaveable { mutableStateOf("") }
           Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = viewModel::onPhotoShortcut, enabled = ui.phase == Phase.IDLE) {
+              Icon(
+                  Icons.Filled.PhotoCamera,
+                  contentDescription = "안경으로 찍어 물어보기",
+                  tint = if (ui.phase == Phase.IDLE) Clay else Color.LightGray,
+              )
+            }
             OutlinedTextField(
                 value = typed,
                 onValueChange = { typed = it },
-                placeholder = { Text("글로 물어보기") },
+                placeholder = { Text("글로 물어보기", color = Color.Gray) },
                 maxLines = 3,
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = {
-                  viewModel.sendText(typed)
-                  typed = ""
-                },
-                enabled = typed.isNotBlank(),
-            ) {
-              Text("보내기")
-            }
-          }
-          Spacer(Modifier.height(8.dp))
-        }
-
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          OutlinedButton(onClick = viewModel::newConversation) { Text("새 대화") }
-          TalkButton(ui.phase, onClick = viewModel::onTalkButton)
-          Column(horizontalAlignment = Alignment.End, modifier = Modifier.width(96.dp)) {
-            Text(
-                when (ui.phase) {
-                  Phase.IDLE -> "눌러서 말하기"
-                  Phase.LISTENING -> if (ui.usingGlassesMic) "듣는 중\n(안경 마이크)" else "듣는 중"
-                  Phase.THINKING -> "생각 중…"
-                  Phase.SPEAKING -> "말하는 중\n(누르면 멈춤)"
-                },
-                fontSize = 13.sp,
-                color = Ink,
-            )
-            if (ui.phase == Phase.IDLE) {
-              Spacer(Modifier.height(4.dp))
-              OutlinedButton(onClick = viewModel::onPhotoShortcut) {
-                Icon(Icons.Filled.PhotoCamera, contentDescription = "안경으로 찍어 물어보기", tint = Clay)
+            if (typed.isNotBlank()) {
+              Button(
+                  onClick = {
+                    viewModel.sendText(typed)
+                    typed = ""
+                  }
+              ) {
+                Text("보내기")
               }
+            } else {
+              TalkButton(ui.phase, onClick = viewModel::onTalkButton)
             }
           }
         }
@@ -260,7 +250,7 @@ fun MainScreen(
           viewModel.clearNotice()
         }
         Snackbar(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp, start = 16.dp, end = 16.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp, start = 16.dp, end = 16.dp),
             action = { TextButton(onClick = viewModel::clearNotice) { Text("확인") } },
         ) {
           Text(msg)
@@ -312,6 +302,47 @@ private fun ModelCard(selected: ClaudeModel, onSelect: (ClaudeModel) -> Unit) {
             Text(model.description, fontSize = 12.sp, color = Color.Gray)
           }
         }
+      }
+    }
+  }
+}
+
+/** 첫 화면 맨 위의 한 줄짜리 연결 상태. 자세한 내용과 스위치는 설정 화면에 있습니다. */
+@Composable
+private fun StatusLine(
+    registration: RegistrationState,
+    buttonLink: String,
+    sdkReady: Boolean,
+    glassesMode: Boolean,
+    onConnect: () -> Unit,
+) {
+  val registered = registration == RegistrationState.REGISTERED
+  val live = registered && buttonLink.startsWith("켜짐")
+  val trying = registered && buttonLink.contains("중")
+  Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+    Box(
+        Modifier.size(10.dp)
+            .background(
+                if (live) Color(0xFF3B8A3E) else if (trying) Color(0xFFE0A030) else Color(0xFFB0AEA5),
+                CircleShape,
+            )
+    )
+    Spacer(Modifier.width(8.dp))
+    Text(
+        when {
+          !registered -> if (sdkReady) "안경이 연결되지 않았어요" else "권한 확인 중…"
+          live -> "클로드 연결됨"
+          trying -> "안경에 연결하는 중…"
+          !glassesMode -> "클로드 꺼 둠 · 메타만 사용 중"
+          else -> "안경과 연결 안 됨"
+        },
+        fontSize = 14.sp,
+        color = Ink,
+        modifier = Modifier.weight(1f),
+    )
+    if (!registered) {
+      Button(onClick = onConnect, enabled = sdkReady && registration != RegistrationState.REGISTERING) {
+        Text("안경 연결")
       }
     }
   }
@@ -552,7 +583,7 @@ private fun Conversation(messages: List<ChatItem>, partial: String, modifier: Mo
   if (count == 0) {
     Box(modifier, contentAlignment = Alignment.Center) {
       Text(
-          "안경 옆면을 쓸거나\n아래 마이크 버튼을 누르고 말해 보세요.\n\n예) \"오늘 저녁 메뉴 추천해 줘\"\n예) \"이거 뭐야?\"\n\n안경 옆면을 두 번 톡톡 치면\n클로드가 사진을 보고 답해요.",
+          "안경 옆면 쓸기 → 클로드와 대화\n옆면 두 번 톡톡 → 클로드에게 사진\n\n아래 마이크나 글로도 물어볼 수 있어요.",
           color = Color.Gray,
           fontSize = 15.sp,
       )
@@ -609,16 +640,16 @@ private fun Bubble(item: ChatItem) {
 
 @Composable
 private fun TalkButton(phase: Phase, onClick: () -> Unit) {
-  LargeFloatingActionButton(
+  FloatingActionButton(
       onClick = onClick,
       shape = CircleShape,
       containerColor = if (phase == Phase.IDLE) Clay else Ink,
       contentColor = Color.White,
   ) {
     when (phase) {
-      Phase.THINKING -> CircularProgressIndicator(color = Color.White, modifier = Modifier.size(36.dp))
-      Phase.IDLE -> Icon(Icons.Filled.Mic, contentDescription = "말하기", modifier = Modifier.size(40.dp))
-      else -> Icon(Icons.Filled.Stop, contentDescription = "멈추기", modifier = Modifier.size(40.dp))
+      Phase.THINKING -> CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+      Phase.IDLE -> Icon(Icons.Filled.Mic, contentDescription = "말하기", modifier = Modifier.size(28.dp))
+      else -> Icon(Icons.Filled.Stop, contentDescription = "멈추기", modifier = Modifier.size(28.dp))
     }
   }
 }
