@@ -7,6 +7,11 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.util.Log
 import com.meta.wearable.dat.core.Wearables
+import com.meta.wearable.dat.core.types.DeviceCompatibility
+import com.meta.wearable.dat.core.types.DeviceSessionError
+import com.meta.wearable.dat.core.types.DonState
+import com.meta.wearable.dat.core.types.HingeState
+import com.meta.wearable.dat.core.types.LinkState
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.core.types.RegistrationState
@@ -29,6 +34,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+
+/** 연결 안내 아래에 보여 줄 버튼 */
+enum class FixAction(val label: String) {
+  RECONNECT("처음부터 다시 연결"),
+  GLASSES_TOOL_UPDATE("안경 도구 다시 설치"),
+  FIRMWARE_UPDATE("안경 업데이트"),
+}
+
+/** 클로드와 안경이 왜 연결되지 않았는지 쉬운 말로 */
+data class LinkHint(val text: String, val action: FixAction? = null)
 
 enum class Phase {
   IDLE,
@@ -69,6 +84,10 @@ data class UiState(
     val buttonLink: String = "꺼짐",
     /** 방금 올라온 사진이 "어떻게 할까요?" 답을 기다리는 중 (사진 버튼을 보여 줍니다) */
     val photoPending: Boolean = false,
+    /** 연결이 안 될 때 어디서 막혔는지 (null이면 문제 없음) */
+    val linkHint: LinkHint? = null,
+    /** '처음부터 다시 연결' 진행 중 */
+    val reconnecting: Boolean = false,
 )
 
 /** 사진 아래에 뜨는 버튼. 누르면 정해 둔 부탁을 사진과 함께 클로드에게 보냅니다. */
@@ -318,9 +337,11 @@ class Assistant(private val app: Application) {
           scope.launch {
             Wearables.registrationState.collect { state ->
               _ui.update { it.copy(registration = state) }
+              onRegistrationChanged(state)
               refreshButtonLink()
             }
           }
+          startDiagnosis()
           scope.launch {
             camera.linkStatus.collect { st ->
               _ui.update { it.copy(buttonLink = st) }
@@ -340,11 +361,191 @@ class Assistant(private val app: Application) {
       return
     }
     // 이미 연결돼 있는데 다시 등록하면 안경이 카메라 연결을 거부하는 문제가 있어서 막습니다.
+    // (연결이 망가졌을 때는 '처음부터 다시 연결'을 씁니다.)
     if (_ui.value.registration == RegistrationState.REGISTERED) {
       notice("이미 안경과 연결돼 있어요.")
       return
     }
     Wearables.startRegistration(activity)
+  }
+
+  // ---------- 연결 진단과 '처음부터 다시 연결' ----------
+
+  private var resumedActivity: java.lang.ref.WeakReference<Activity>? = null
+  /** '처음부터 다시 연결' 중: 해제가 끝나면 바로 다시 등록합니다. */
+  private var registerAfterUnregister = false
+  private var reconnectJob: Job? = null
+  private var sdkReadyAt = 0L
+
+  fun onActivityResumed(activity: Activity) {
+    resumedActivity = java.lang.ref.WeakReference(activity)
+    maybeRegisterAgain()
+  }
+
+  fun onActivityPaused() {
+    resumedActivity = null
+  }
+
+  private fun onRegistrationChanged(state: RegistrationState) {
+    if (state == RegistrationState.REGISTERED && !registerAfterUnregister && _ui.value.reconnecting) {
+      // 다시 등록까지 끝났습니다.
+      reconnectJob?.cancel()
+      reconnectJob = null
+      _ui.update { it.copy(reconnecting = false) }
+      camera.shutdown()
+    }
+    maybeRegisterAgain()
+  }
+
+  private fun maybeRegisterAgain() {
+    if (!registerAfterUnregister) return
+    if (_ui.value.registration != RegistrationState.AVAILABLE) return
+    val activity = resumedActivity?.get() ?: return
+    registerAfterUnregister = false
+    Wearables.startRegistration(activity)
+  }
+
+  /**
+   * 연결이 망가졌을 때(메타 쪽 연결 기록이 사라짐 등) 쓰는 버튼.
+   * 메타 등록을 해제했다가 바로 다시 등록합니다. 해제가 안 먹히면(메타 쪽 버그) 바로 다시 등록을 시도합니다.
+   */
+  fun reconnectFromScratch(activity: Activity) {
+    if (!_ui.value.sdkReady || _ui.value.reconnecting) return
+    setCamera(false) { PermissionStatus.Denied }
+    linkJob?.cancel()
+    linkJob = null
+    camera.keepLink = false
+    camera.shutdown()
+    announcedLive = null
+    _ui.update { it.copy(reconnecting = true, linkHint = LinkHint("메타 AI 앱에서 연결을 다시 하는 중이에요. 메타 화면이 뜨면 '해제', 그다음 '허용'을 눌러 주세요.")) }
+    if (_ui.value.registration == RegistrationState.REGISTERED) {
+      registerAfterUnregister = true
+      Wearables.startUnregistration(activity)
+    } else {
+      registerAfterUnregister = false
+      Wearables.startRegistration(activity)
+    }
+    reconnectJob?.cancel()
+    reconnectJob =
+        scope.launch {
+          kotlinx.coroutines.delay(20_000)
+          if (registerAfterUnregister && _ui.value.registration == RegistrationState.REGISTERED) {
+            // 메타 쪽에서 해제가 되지 않았습니다(알려진 메타 버그). 등록을 바로 다시 요청해 봅니다.
+            registerAfterUnregister = false
+            resumedActivity?.get()?.let { Wearables.startRegistration(it) }
+          }
+          kotlinx.coroutines.delay(40_000)
+          if (_ui.value.reconnecting) {
+            _ui.update { it.copy(reconnecting = false) }
+            refreshButtonLink()
+          }
+        }
+  }
+
+  /** 안경에 필요한 업데이트 화면(Meta AI 앱)을 엽니다. */
+  fun openFix(action: FixAction, activity: Activity) {
+    when (action) {
+      FixAction.RECONNECT -> reconnectFromScratch(activity)
+      FixAction.GLASSES_TOOL_UPDATE ->
+          Wearables.openDATGlassesAppUpdate(activity).onFailure { e, _ -> notice("메타 AI 앱을 열지 못했어요: ${e.description}") }
+      FixAction.FIRMWARE_UPDATE ->
+          Wearables.openFirmwareUpdate(activity).onFailure { e, _ -> notice("메타 AI 앱을 열지 못했어요: ${e.description}") }
+    }
+  }
+
+  private fun bluetoothOn(): Boolean =
+      try {
+        app.getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter?.isEnabled == true
+      } catch (e: Exception) {
+        true
+      }
+
+  /** 메타 도구가 보고 있는 안경 정보 (첫 번째 안경) */
+  private fun firstDevice(): com.meta.wearable.dat.core.types.Device? =
+      try {
+        Wearables.devices.value.firstNotNullOfOrNull { id -> Wearables.devicesMetadata[id]?.value }
+      } catch (e: Exception) {
+        null
+      }
+
+  /** 2초마다 연결 상태를 살펴서, 안 될 때는 어디서 막혔는지 쉬운 말로 화면에 보여 줍니다. */
+  private fun startDiagnosis() {
+    sdkReadyAt = System.currentTimeMillis()
+    scope.launch {
+      while (true) {
+        val hint = if (_ui.value.reconnecting) _ui.value.linkHint else diagnose()
+        if (hint != _ui.value.linkHint) _ui.update { it.copy(linkHint = hint) }
+        kotlinx.coroutines.delay(2_000)
+      }
+    }
+  }
+
+  private fun diagnose(): LinkHint? {
+    val ui = _ui.value
+    if (!ui.sdkReady || ui.registration != RegistrationState.REGISTERED) return null
+    if (camera.isButtonLinkAlive() || !ui.glassesMode) return null
+    // 앱을 막 켰을 때는 메타 도구가 안경을 찾는 데 몇 초 걸립니다.
+    if (System.currentTimeMillis() - sdkReadyAt < 8_000) return null
+    if (!bluetoothOn()) return LinkHint("휴대폰 블루투스가 꺼져 있어요. 블루투스를 켜 주세요.")
+    val ids =
+        try {
+          Wearables.devices.value
+        } catch (e: Exception) {
+          emptySet()
+        }
+    if (ids.isEmpty()) {
+      return LinkHint(
+          "메타 AI 앱 쪽에서 이 앱과 안경의 연결 기록이 사라졌어요. (안경을 다른 폰에서 풀고 다시 연결하면 자주 생겨요) 아래 버튼을 눌러 주세요.",
+          FixAction.RECONNECT,
+      )
+    }
+    val d = firstDevice()
+    val err = camera.lastSessionError
+    if (err == DeviceSessionError.DAT_APP_ON_THE_GLASSES_UPDATE_REQUIRED || err == DeviceSessionError.DWA_UNAVAILABLE) {
+      return LinkHint("안경 속 개발자 도구를 다시 설치해야 해요. 아래 버튼을 누르면 메타 AI 앱이 열려요.", FixAction.GLASSES_TOOL_UPDATE)
+    }
+    if (d != null) {
+      when (d.compatibility) {
+        DeviceCompatibility.DEVICE_UPDATE_REQUIRED ->
+            return LinkHint("안경 소프트웨어 업데이트가 필요해요. 안경을 충전기에 꽂고 업데이트해 주세요.", FixAction.FIRMWARE_UPDATE)
+        DeviceCompatibility.SDK_UPDATE_REQUIRED ->
+            return LinkHint("메타 도구가 새로 나와서 클로드 안경 앱을 고쳐야 해요. 이 화면을 찍어 클로드에게 보내 주세요.")
+        else -> {}
+      }
+      when (d.linkState) {
+        LinkState.DISCONNECTED ->
+            return LinkHint(
+                "안경이 이 휴대폰과 연결돼 있지 않아요. 안경을 켜고, 아이폰 블루투스는 꺼 주세요. 메타 AI 앱 첫 화면에 안경이 '연결됨'인지 봐 주세요.")
+        LinkState.CONNECTING -> return LinkHint("안경과 블루투스로 연결하는 중이에요…")
+        else -> {}
+      }
+      if (d.hingeState == HingeState.CLOSED) return LinkHint("안경 다리가 접혀 있어요. 펴 주세요.")
+      if (d.donState == DonState.DOFFED) return LinkHint("안경을 쓰면 연결돼요.")
+    }
+    return when (err) {
+      null -> null
+      DeviceSessionError.NO_ELIGIBLE_DEVICE,
+      DeviceSessionError.NOT_REGISTERED ->
+          LinkHint(
+              "안경은 보이는데 클로드가 쓸 수 없대요. 메타 AI 앱 → 설정 → 개발자 모드가 켜져 있는지 봐 주세요. 켜져 있으면 아래 버튼을 눌러 주세요.",
+              FixAction.RECONNECT,
+          )
+      else -> LinkHint("안경 연결이 잘 안 돼요 ($err). 안경을 껐다 켜 보세요. 계속 안 되면 아래 버튼을 눌러 주세요.", FixAction.RECONNECT)
+    }
+  }
+
+  /** 카메라 점검 화면에 메타 도구가 보는 안경 정보를 그대로 적습니다. */
+  private fun deviceReport(): String {
+    val ids =
+        try {
+          Wearables.devices.value
+        } catch (e: Exception) {
+          emptySet()
+        }
+    if (ids.isEmpty()) return "메타 도구가 보는 안경: 없음 (연결 기록이 비어 있어요)"
+    val d = firstDevice() ?: return "메타 도구가 보는 안경: ${ids.size}개 (정보 없음)"
+    return "메타 도구가 보는 안경: ${d.name} / 연결 ${d.linkState} / 호환 ${d.compatibility} / 펌웨어 ${d.firmwareInfo} / 배터리 ${d.batteryLevel}% / 착용 ${d.donState} / 다리 ${d.hingeState}" +
+        (camera.lastSessionError?.let { "\n마지막 연결 오류: $it" } ?: "")
   }
 
   fun disconnectGlasses(activity: Activity) {
@@ -385,6 +586,8 @@ class Assistant(private val app: Application) {
           _ui.update { it.copy(cameraTest = lines.joinToString("\n"), cameraTesting = !done) }
       lines += "앱 빌드: ${try { app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode } catch (e: Exception) { 0 }}"
       lines += "SDK 준비: ${if (_ui.value.sdkReady) "예" else "아니오"} / 등록 상태: ${_ui.value.registration}"
+      lines += "휴대폰 블루투스: ${if (bluetoothOn()) "켜짐" else "꺼짐"}"
+      if (_ui.value.sdkReady) lines += deviceReport()
       show()
       val t0 = System.currentTimeMillis()
       val error =

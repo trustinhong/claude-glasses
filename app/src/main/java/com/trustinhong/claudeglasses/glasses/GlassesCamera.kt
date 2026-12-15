@@ -17,6 +17,7 @@ import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.selectors.AutoDeviceSelector
 import com.meta.wearable.dat.core.session.DeviceSession
 import com.meta.wearable.dat.core.session.DeviceSessionState
+import com.meta.wearable.dat.core.types.DeviceSessionError
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.inputs.Inputs
@@ -59,6 +60,10 @@ class GlassesCamera {
   private var camera: Camera? = null
   private var stream: Stream? = null
 
+  /** 마지막으로 안경 연결(세션)에 실패한 이유. 화면에 "어디서 막혔는지" 보여 줄 때 씁니다. 성공하면 null. */
+  @Volatile var lastSessionError: DeviceSessionError? = null
+    private set
+
   private val _isReady = MutableStateFlow(false)
   val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
 
@@ -98,7 +103,10 @@ class GlassesCamera {
     var error: String? = null
     val newSession =
         Wearables.createSession(selector)
-            .onFailure { e, _ -> error = "안경 연결 실패: ${e.description}" }
+            .onFailure { e, _ ->
+              lastSessionError = e
+              error = friendlySessionError(e)
+            }
             .getOrNull() ?: return null to (error ?: "안경을 찾지 못했어요.")
     session = newSession
     newSession.start()
@@ -108,6 +116,7 @@ class GlassesCamera {
             it == DeviceSessionState.STARTED || it == DeviceSessionState.STOPPED
           }
         }
+    if (state == DeviceSessionState.STARTED) lastSessionError = null
     if (state != DeviceSessionState.STARTED) {
       shutdown()
       return null to "안경과 연결되지 않았어요. 안경을 쓰고(또는 케이스에서 꺼내고) Meta AI 앱에 연결돼 있는지 확인해 주세요."
@@ -370,4 +379,19 @@ class GlassesCamera {
     val matrix = Matrix().apply { postRotate(degrees) }
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
   }
+
+  /** 메타 도구의 영어 오류를 쉬운 우리말로 바꿉니다. */
+  private fun friendlySessionError(e: DeviceSessionError): String =
+      when (e) {
+        DeviceSessionError.NO_ELIGIBLE_DEVICE -> "연결할 안경을 찾지 못했어요."
+        DeviceSessionError.NOT_REGISTERED -> "메타 AI 앱에 이 앱이 등록돼 있지 않아요."
+        DeviceSessionError.DEVICE_DISCONNECTED -> "안경과 블루투스 연결이 끊겼어요."
+        DeviceSessionError.DAT_APP_ON_THE_GLASSES_UPDATE_REQUIRED,
+        DeviceSessionError.DWA_UNAVAILABLE -> "안경 속 개발자 도구를 다시 설치해야 해요."
+        DeviceSessionError.INSUFFICIENT_SDK_VERSION -> "클로드 안경 앱을 새 메타 도구에 맞게 고쳐야 해요."
+        DeviceSessionError.BATTERY_CRITICAL -> "안경 배터리가 너무 적어요. 충전해 주세요."
+        DeviceSessionError.THERMAL_CRITICAL,
+        DeviceSessionError.THERMAL_EMERGENCY -> "안경이 너무 뜨거워요. 잠시 식혀 주세요."
+        else -> "안경 연결 실패: ${e.description}"
+      }
 }
