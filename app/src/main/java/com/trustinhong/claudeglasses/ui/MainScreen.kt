@@ -73,6 +73,8 @@ import com.trustinhong.claudeglasses.update.Updater
 import kotlin.math.roundToInt
 import com.trustinhong.claudeglasses.claude.ClaudeModel
 import com.trustinhong.claudeglasses.Phase
+import com.trustinhong.claudeglasses.FixAction
+import com.trustinhong.claudeglasses.LinkHint
 import com.trustinhong.claudeglasses.PhotoAction
 import kotlinx.coroutines.delay
 
@@ -86,6 +88,7 @@ fun MainScreen(
     updater: Updater,
     onConnectGlasses: () -> Unit,
     onDisconnectGlasses: () -> Unit,
+    onFix: (FixAction) -> Unit,
     onCameraToggle: (Boolean) -> Unit,
     onCameraTest: () -> Unit,
     onGlassesModeToggle: (Boolean) -> Unit,
@@ -154,6 +157,9 @@ fun MainScreen(
                 glassesMode = ui.glassesMode,
                 onConnect = onConnectGlasses,
                 onDisconnect = onDisconnectGlasses,
+                linkHint = ui.linkHint,
+                reconnecting = ui.reconnecting,
+                onFix = onFix,
                 onCameraToggle = onCameraToggle,
                 onContinuousToggle = viewModel::setContinuous,
                 onGlassesModeToggle = onGlassesModeToggle,
@@ -194,6 +200,9 @@ fun MainScreen(
               sdkReady = ui.sdkReady,
               glassesMode = ui.glassesMode,
               onConnect = onConnectGlasses,
+              linkHint = ui.linkHint,
+              reconnecting = ui.reconnecting,
+              onFix = onFix,
           )
           Spacer(Modifier.height(8.dp))
           Conversation(ui.messages, ui.partial, Modifier.weight(1f).fillMaxWidth())
@@ -339,6 +348,9 @@ private fun StatusLine(
     sdkReady: Boolean,
     glassesMode: Boolean,
     onConnect: () -> Unit,
+    linkHint: LinkHint?,
+    reconnecting: Boolean,
+    onFix: (FixAction) -> Unit,
 ) {
   val registered = registration == RegistrationState.REGISTERED
   val live = registered && buttonLink.startsWith("켜짐")
@@ -364,9 +376,32 @@ private fun StatusLine(
         color = Ink,
         modifier = Modifier.weight(1f),
     )
-    if (!registered) {
+    if (!registered && !reconnecting) {
       Button(onClick = onConnect, enabled = sdkReady && registration != RegistrationState.REGISTERING) {
         Text("안경 연결")
+      }
+    }
+  }
+  if (linkHint != null && !live) LinkHintBox(linkHint, reconnecting, onFix)
+}
+
+/** 연결이 안 될 때: 어디서 막혔는지 쉬운 말 + 고치는 버튼 */
+@Composable
+private fun LinkHintBox(hint: LinkHint, reconnecting: Boolean, onFix: (FixAction) -> Unit) {
+  Column(
+      Modifier.fillMaxWidth()
+          .padding(top = 6.dp)
+          .background(Color(0xFFFFF4E5), RoundedCornerShape(10.dp))
+          .padding(12.dp)
+  ) {
+    Text(hint.text, fontSize = 13.sp, color = Ink)
+    if (reconnecting) {
+      Spacer(Modifier.height(6.dp))
+      CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+    } else {
+      hint.action?.let { action ->
+        Spacer(Modifier.height(6.dp))
+        Button(onClick = { onFix(action) }) { Text(action.label) }
       }
     }
   }
@@ -500,6 +535,9 @@ private fun GlassesCard(
     glassesMode: Boolean,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
+    linkHint: LinkHint?,
+    reconnecting: Boolean,
+    onFix: (FixAction) -> Unit,
     onCameraToggle: (Boolean) -> Unit,
     onContinuousToggle: (Boolean) -> Unit,
     onGlassesModeToggle: (Boolean) -> Unit,
@@ -560,11 +598,13 @@ private fun GlassesCard(
               live -> "옆면 두 번 톡톡: 클로드에게 사진 · 옆면 쓸기: 클로드와 대화\n사진 버튼과 \"헤이 메타\"는 메타가 받아요."
               trying -> "안경을 쓰고 잠시 기다려 주세요."
               !glassesMode -> "아래 '안경 모드'를 켜면 Claude가 안경 버튼을 받아요."
+              linkHint != null -> ""
               else -> "안경을 쓰고 있는지, 메타 AI 앱에 안경이 연결돼 있는지 확인해 주세요. ($buttonLink)"
             },
             fontSize = 12.sp,
             color = Color.Gray,
         )
+        if (linkHint != null && !live && glassesMode) LinkHintBox(linkHint, reconnecting, onFix)
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
           Icon(Icons.Filled.PhotoCamera, contentDescription = null, tint = Ink)
