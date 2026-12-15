@@ -636,7 +636,7 @@ class Assistant(private val app: Application) {
       when (d.linkState) {
         LinkState.DISCONNECTED ->
             return LinkHint(
-                "메타 도구와 안경 사이 연결이 멈춰 있어요. 이 앱을 켜 둔 채로, 화면 위에서 아래로 쓸어내려 블루투스를 껐다가 3초 뒤 다시 켜 주세요. 그래도 안 되면 아래 버튼을 눌러 주세요. (메타 AI 앱에 안경이 '연결됨'으로 나와야 해요)",
+                "안경과 연결되지 않았어요.\n① 먼저 메타 AI 앱 첫 화면을 보세요. '연결되지 않음'이면 안경 문제예요: 안경을 케이스에 넣었다 빼고, 아이폰 블루투스는 꺼 주세요.\n② 메타 AI 앱은 '연결됨'인데 여기만 회색이면: 이 앱을 켜 둔 채로 휴대폰 블루투스를 껐다가 3초 뒤 켜거나, 아래 버튼을 눌러 주세요.",
                 FixAction.RESTART_APP,
             )
         LinkState.CONNECTING -> return LinkHint("안경과 블루투스로 연결하는 중이에요…")
