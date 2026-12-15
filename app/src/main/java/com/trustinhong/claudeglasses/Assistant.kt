@@ -380,10 +380,78 @@ class Assistant(private val app: Application) {
   fun onActivityResumed(activity: Activity) {
     resumedActivity = java.lang.ref.WeakReference(activity)
     maybeRegisterAgain()
+    if (!wakingMeta) scheduleMetaWakeCheck()
   }
 
   fun onActivityPaused() {
     resumedActivity = null
+  }
+
+  // ---------- 잠든 Meta AI 앱 깨우기 ----------
+  // 클로드 안경 앱은 늘 Meta AI 앱을 거쳐 안경과 이야기합니다. 삼성 폰이 Meta AI 앱을 재우면 연결이 안 돼서,
+  // 앱을 열었는데 안경이 안 잡히면 Meta AI 앱을 잠깐 열었다가 자동으로 돌아옵니다.
+
+  private var metaWakeJob: Job? = null
+  @Volatile private var wakingMeta = false
+  private var lastMetaWake = 0L
+
+  private fun scheduleMetaWakeCheck() {
+    metaWakeJob?.cancel()
+    metaWakeJob =
+        scope.launch {
+          kotlinx.coroutines.delay(6_000)
+          if (shouldWakeMeta()) wakeMeta()
+        }
+  }
+
+  private fun shouldWakeMeta(): Boolean {
+    val ui = _ui.value
+    if (!ui.sdkReady || ui.registration != RegistrationState.REGISTERED || !ui.glassesMode) return false
+    if (ui.reconnecting || ui.phase != Phase.IDLE || cameraJob != null) return false
+    if (camera.isButtonLinkAlive() || ui.buttonLink.contains("중")) return false
+    if (System.currentTimeMillis() - lastMetaWake < 5 * 60_000L) return false
+    if (!bluetoothOn()) return false
+    val d = firstDevice()
+    return d == null || d.linkState != LinkState.CONNECTED || camera.lastSessionError == DeviceSessionError.NO_ELIGIBLE_DEVICE
+  }
+
+  private fun wakeMeta() {
+    val activity = resumedActivity?.get() ?: return
+    val pm = app.packageManager
+    val metaIntent =
+        listOf("com.facebook.stella", "com.facebook.stella_debug").firstNotNullOfOrNull {
+          pm.getLaunchIntentForPackage(it)
+        } ?: return
+    lastMetaWake = System.currentTimeMillis()
+    wakingMeta = true
+    android.widget.Toast.makeText(app, "메타 AI 앱을 깨우는 중이에요. 곧 돌아와요.", android.widget.Toast.LENGTH_SHORT).show()
+    try {
+      activity.startActivity(metaIntent)
+    } catch (e: Exception) {
+      Log.w(TAG, "Meta AI launch failed", e)
+      wakingMeta = false
+      return
+    }
+    scope.launch {
+      kotlinx.coroutines.delay(3_000)
+      // 클로드 안경 앱을 다시 앞으로 가져옵니다.
+      try {
+        app.startActivity(
+            android.content.Intent(app, MainActivity::class.java)
+                .addFlags(
+                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+      } catch (e: Exception) {
+        Log.w(TAG, "return to app failed", e)
+      }
+      kotlinx.coroutines.delay(1_500)
+      wakingMeta = false
+      // 기다리던 재연결을 바로 다시 시도합니다.
+      linkJob?.cancel()
+      linkJob = null
+      refreshButtonLink()
+    }
   }
 
   private fun onRegistrationChanged(state: RegistrationState) {
