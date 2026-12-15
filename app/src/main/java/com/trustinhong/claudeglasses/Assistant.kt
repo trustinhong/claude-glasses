@@ -40,6 +40,7 @@ enum class FixAction(val label: String) {
   RECONNECT("처음부터 다시 연결"),
   GLASSES_TOOL_UPDATE("안경 도구 다시 설치"),
   FIRMWARE_UPDATE("안경 업데이트"),
+  RESTART_APP("앱 다시 시작"),
 }
 
 /** 클로드와 안경이 왜 연결되지 않았는지 쉬운 말로 */
@@ -233,6 +234,39 @@ class Assistant(private val app: Application) {
   }
 
   private var linkJob: Job? = null
+  @Volatile private var fastRetryUntil = 0L
+  private var btReceiverOn = false
+
+  /** 휴대폰 블루투스가 다시 켜지면 30초 동안 자주 안경에 붙어 봅니다 (메타 도구가 연결을 다시 시도하지 않는 문제 대응). */
+  private fun watchBluetooth(context: Context) {
+    if (btReceiverOn) return
+    btReceiverOn = true
+    val receiver =
+        object : android.content.BroadcastReceiver() {
+          override fun onReceive(c: Context, i: android.content.Intent) {
+            val st = i.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1)
+            if (st == android.bluetooth.BluetoothAdapter.STATE_ON) {
+              fastRetryUntil = System.currentTimeMillis() + 30_000L
+              scope.launch {
+                kotlinx.coroutines.delay(500)
+                linkJob?.cancel()
+                linkJob = null
+                refreshButtonLink()
+              }
+            }
+          }
+        }
+    try {
+      val filter = android.content.IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED)
+      if (android.os.Build.VERSION.SDK_INT >= 33) {
+        context.applicationContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+      } else {
+        context.applicationContext.registerReceiver(receiver, filter)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "bt receiver", e)
+    }
+  }
   private var announcedLive: Boolean? = null
   private var lostJob: Job? = null
 
@@ -294,9 +328,10 @@ class Assistant(private val app: Application) {
                   } catch (e: Exception) {
                     e.message ?: "오류"
                   }
-              wait = if (err == null) 3_000L else minOf(wait * 2, 60_000L)
+              wait = if (err == null) 3_000L else minOf(wait * 2, 10_000L)
             }
-            kotlinx.coroutines.delay(wait)
+            // 블루투스를 막 다시 켰을 때는 안경이 잠깐 신호를 보내서, 그 사이에 자주 붙어 봅니다.
+            kotlinx.coroutines.delay(if (System.currentTimeMillis() < fastRetryUntil) 1_000L else wait)
           }
         }
   }
@@ -342,6 +377,7 @@ class Assistant(private val app: Application) {
             }
           }
           startDiagnosis()
+          watchBluetooth(context)
           scope.launch {
             camera.linkStatus.collect { st ->
               _ui.update { it.copy(buttonLink = st) }
@@ -518,7 +554,24 @@ class Assistant(private val app: Application) {
           Wearables.openDATGlassesAppUpdate(activity).onFailure { e, _ -> notice("메타 AI 앱을 열지 못했어요: ${e.description}") }
       FixAction.FIRMWARE_UPDATE ->
           Wearables.openFirmwareUpdate(activity).onFailure { e, _ -> notice("메타 AI 앱을 열지 못했어요: ${e.description}") }
+      FixAction.RESTART_APP -> restartApp(activity)
     }
+  }
+
+  /**
+   * 앱을 완전히 껐다가 다시 켭니다. 메타 도구는 안경 연결에 한 번 실패하면 앱이 꺼질 때까지 다시 시도하지 않아서
+   * (메타 알려진 문제), 다시 켜면 처음부터 새로 연결합니다.
+   */
+  private fun restartApp(activity: Activity) {
+    val intent =
+        android.content.Intent(activity, MainActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    activity.startActivity(intent)
+    activity.finishAffinity()
+    try {
+      AssistantService.stop(activity)
+    } catch (e: Exception) {}
+    android.os.Process.killProcess(android.os.Process.myPid())
   }
 
   private fun bluetoothOn(): Boolean =
@@ -583,7 +636,9 @@ class Assistant(private val app: Application) {
       when (d.linkState) {
         LinkState.DISCONNECTED ->
             return LinkHint(
-                "안경이 이 휴대폰과 연결돼 있지 않아요. 안경을 켜고, 아이폰 블루투스는 꺼 주세요. 메타 AI 앱 첫 화면에 안경이 '연결됨'인지 봐 주세요.")
+                "메타 도구와 안경 사이 연결이 멈춰 있어요. 이 앱을 켜 둔 채로, 화면 위에서 아래로 쓸어내려 블루투스를 껐다가 3초 뒤 다시 켜 주세요. 그래도 안 되면 아래 버튼을 눌러 주세요. (메타 AI 앱에 안경이 '연결됨'으로 나와야 해요)",
+                FixAction.RESTART_APP,
+            )
         LinkState.CONNECTING -> return LinkHint("안경과 블루투스로 연결하는 중이에요…")
         else -> {}
       }

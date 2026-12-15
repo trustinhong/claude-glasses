@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
         arrayOf(
             BLUETOOTH,
             BLUETOOTH_CONNECT,
+            android.Manifest.permission.BLUETOOTH_SCAN,
             INTERNET,
             RECORD_AUDIO,
             POST_NOTIFICATIONS,
